@@ -12,7 +12,7 @@
 #include "button.h"
 #include "config.h"
 #include "deskbot_audio_codec.h"
-#include "deskbot_servo_controller.h"
+#include "deskbot_head.h"
 #include "deskbot_thermal_guard.h"
 #include "esp32_camera.h"
 #include "mcp_server.h"
@@ -38,7 +38,7 @@ private:
     std::unique_ptr<Esp32Camera> camera_;
     std::unique_ptr<Button> boot_button_;
     std::unique_ptr<DeskbotAudioCodec> audio_codec_;
-    DeskbotServoController servos_{{SERVO_X_GPIO, SERVO_Y_GPIO}};
+    DeskbotServoController servos_{deskbot_v2::kHeadPins};
 
     void InitializePanel() {
         spi_bus_config_t bus = {};
@@ -140,14 +140,12 @@ private:
     }
 
     void InitializeHead() {
-        bool armed = false;
-        if constexpr (DESKBOT_SERVO_AXIS_MAPPING_VERIFIED) {
-            armed = servos_.Arm(DeskbotServoController::HardwareMapping::kConfirmed);
+        const bool armed = deskbot_v2::InitializeHead(servos_, McpServer::GetInstance());
+        if constexpr (deskbot_v2::kEnableHeadMotion) {
             if (!armed) {
                 ESP_LOGE(kTag, "Head controller could not arm; PWM remains inhibited");
             }
         }
-        servos_.RegisterVoiceTools(McpServer::GetInstance(), armed);
     }
 
     void InitializeThermal() {
@@ -192,7 +190,7 @@ public:
         return DeskbotThermalGuard::GetInstance().GetTemperature(celsius);
     }
     void OnRemoteControlClosed() override {
-        if constexpr (DESKBOT_SERVO_AXIS_MAPPING_VERIFIED) {
+        if constexpr (deskbot_v2::kEnableHeadMotion) {
             servos_.Stop();
             // Also stop after any command that already passed its route check on the app task.
             Application::GetInstance().Schedule([this]() { servos_.Stop(); });

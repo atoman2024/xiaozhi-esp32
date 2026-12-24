@@ -46,7 +46,9 @@ struct Calibration {
     bool inverted;
 };
 
-// Physical limits are X 20..160 and Y 78..110. Keep an additional 3 degrees inside each.
+// Official v0.9: X 1000..2000 us, Y 500..2500 us with 180 - Y. These are the
+// 0..180 degree calibration endpoints, not the allowed movement limits.
+// Keep 3 degrees inside the upstream envelope of X 20..160 and Y 78..110.
 constexpr Calibration kCalibration[] = {
     {Controller::kMinX, Controller::kMaxX, 1000, 2000, false},
     {Controller::kMinY, Controller::kMaxY, 500, 2500, true},

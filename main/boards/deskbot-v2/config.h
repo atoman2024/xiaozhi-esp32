@@ -55,9 +55,9 @@
 #define CAMERA_PIN_HREF GPIO_NUM_12
 #define CAMERA_PIN_PCLK GPIO_NUM_48
 
-// Provisional axes from ai-maker-lab's production firmware. Other V2 sources
-// swap these. Do not output PWM or apply torque (including at boot) before
-// verifying the physical yaw and pitch mapping on the actual board.
+// The ai-maker-lab v0.9 production pin map. Other V2 sources swap these.
 #define SERVO_X_GPIO GPIO_NUM_16
 #define SERVO_Y_GPIO GPIO_NUM_15
+// Optional local override for a separately verified hardware batch. The named
+// official-v09 builds use their own Kconfig opt-in and do not require this override.
 #define DESKBOT_SERVO_AXIS_MAPPING_VERIFIED false

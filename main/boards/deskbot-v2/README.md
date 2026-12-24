@@ -9,14 +9,19 @@
 ```sh
 python3 scripts/build.py deskbot-v2 --name deskbot-v2 --language zh-CN
 python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
+# 仅限采用下文原厂 v0.9 接线的设备；--zip 生成下载包。
+python3 scripts/build.py deskbot-v2 --name deskbot-v2-official-v09 --language zh-CN --zip
+python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote-official-v09 --language zh-CN --zip
 ```
 
-| 变体（`board.name`） | 显示 |
-|---|---|
-| `deskbot-v2` | 标准 LVGL：状态栏、对话字幕、表情。 |
-| `deskbot-v2-emote` | EmoteDisplay：全屏动态表情，使用独立表情资源；不包含 LVGL 状态栏和照片预览。 |
+| 变体（`board.name`） | 显示 | 云台运动 |
+|---|---|---|
+| `deskbot-v2` | 标准 LVGL：状态栏、对话字幕、表情。 | 关闭 |
+| `deskbot-v2-emote` | EmoteDisplay：全屏动态表情，无 LVGL 状态栏和照片预览。 | 关闭 |
+| `deskbot-v2-official-v09` | 标准 LVGL。 | 原厂 v0.9 接线 |
+| `deskbot-v2-emote-official-v09` | EmoteDisplay。 | 原厂 v0.9 接线 |
 
-两者共用 `board.type=deskbot-v2`，但有不同的固件名和资源，不应跨变体做仅更新应用的 OTA。现有 Emote 资源默认规格为 `320_240`，须在两种镜像上分别检查实屏的四角、颜色、方向和裁切。
+四个变体共用 `board.type=deskbot-v2`，各有独立固件名，不应跨变体做仅更新应用的 OTA。现有 Emote 资源默认规格为 `320_240`，须在两种显示模式上分别检查实屏的四角、颜色、方向和裁切。
 
 两种变体都可向已配置视觉服务的小智会话提供 `self.camera.take_photo`；仅 LVGL 同时显示本地照片预览。未检测到支持的相机时仍可配网和语音对话，不发布相机工具。相机存在但暂时无法出帧或视觉服务不可用时，该次请求失败，不阻塞播放或停止指令。
 
@@ -47,11 +52,11 @@ python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
 
 [原厂 v0.9](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/63ab834e769454052693c3eb6d5c17c790b29928/hardware/firmware/deskbot_config.h)和 PCB 图支持 **X（水平）= GPIO16、Y（俯仰）= GPIO15**。[另一台 Brufik V2 的实测修订](https://github.com/OpenDeskBot/brufik_in_one_v2/commit/8973b5b8eedd088b74988452f963f50bfe2cdd33)使用 **X=GPIO15、Y=GPIO16**，还修订了两轴方向。没有可据以区分这两种接法的 PCB 版本号；不能只看“小歪 V2”就判定接法。
 
-`config.h` 保留量产固件的分配作为待核对的参考，`DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 默认关闭。未确认实物逐轴归属、方向及机械行程前，两路均不输出 PWM、不自动回中，语音移动请求会被拒绝。PWM 停止不等于切断舵机供电。已知原厂参考是 X 20–160°、Y 78–110°且反向；控制器再向内留 3°。
+带 `official-v09` 后缀的镜像在构建时启用 `CONFIG_DESKBOT_V2_OFFICIAL_V09_HEAD`，只按上述原厂接线工作，刷写后无需编辑配置。该选项不会识别实物批次，也不代表实机验证。普通镜像不配置舵机 PWM，只公开停止和只读状态；接线未知或非原厂布线时选普通镜像。没有远程开启开关。即使选择原厂镜像，也不会在开机时发脉冲或回中；首次有效运动请求前保持零占空比。PWM 停止不等于切断舵机供电。
 
-只为已核实的实物批次制作本地镜像。记录该批次的板卡标识、两根控制信号分别驱动哪一轴、脉宽增加的方向、机械中位、装壳后每轴的无碰撞角度和对应脉宽；确认逻辑角减小分别是左转、抬头，并在实测行程两端保留至少 3° 余量。默认控制器范围为 X 23–157°、Y 81–107°，不可用它代替批次实测。
+原厂 v0.9 的 [PWM 校准](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/63ab834e769454052693c3eb6d5c17c790b29928/hardware/firmware/head.cpp#L33-L54)和[角度定义](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/63ab834e769454052693c3eb6d5c17c790b29928/hardware/firmware/head.h#L9-L48)为：X 正向，0–180° 映射 1000–2000 µs；Y 先做 `180 − 逻辑角` 再映射 500–2500 µs；两轴中位均为 1500 µs，50 Hz、14 bit。软件继续在原厂行程两端各留 3°，允许 X 23–157°、Y 81–107°，保留空闲释放、热预算、断连停止和过温禁止。
 
-核实后，在本地 `config.h` 写入实测 `SERVO_X_GPIO`、`SERVO_Y_GPIO`，让 `deskbot_servo_controller.h` 的角度限位及 `deskbot_servo_controller.cc` 的方向、脉宽校准与该批次一致，再将 `DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 改为 `true`，仅构建并刷写该批次。这个开关不开放给小智 MCP、配网页或线上构建；默认发布镜像只公开云台停止和只读状态，不公开运动工具。即使启用，启动时也不自动回中。
+若制作不同接线的本地镜像，先记录实物批次、轴归属、增大脉宽的方向、中位和装壳后的无碰撞行程；在本地 `config.h` 变更 `SERVO_X_GPIO`、`SERVO_Y_GPIO`，按实测调整方向、脉宽和角度限位，保留行程余量，然后仅为该批次在普通变体中开启 `DESKBOT_SERVO_AXIS_MAPPING_VERIFIED`。原厂变体会在编译时拒绝不符的 GPIO。
 
 两个变体的云台行为相同。`self.head.get_status` 报告指令角度与状态，不提供姿态反馈；`self.head.stop` 默认取消当前和排队动作并停止两路 PWM，重新联网不会重放取消的动作。解锁后，`self.head.set_angle` 和 `self.head.play_action` 的成功仅表示已接单，不代表已到位。`self.head.play_action` 使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，不复制原厂动作时间线：
 

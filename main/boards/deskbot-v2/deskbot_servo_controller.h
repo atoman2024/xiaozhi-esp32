@@ -75,8 +75,9 @@ public:
     DeskbotServoController(const DeskbotServoController&) = delete;
     DeskbotServoController& operator=(const DeskbotServoController&) = delete;
 
-    // Board calls only after confirming the physical X/Y wiring, direction, clearance and
-    // calibration for this unit. Reserves low-speed LEDC timer 3 and channels 6/7; leaves
+    // Board calls only for an explicitly selected source-defined hardware profile or a
+    // batch checked for wiring, direction, clearance and calibration. Reserves low-speed
+    // LEDC timer 3 and channels 6/7; leaves
     // both signals idle. No pre-centering. An optional first move starts from a nominal
     // 90-degree command, not a measured pose; check clearance before requesting motion.
     bool Arm(HardwareMapping confirmation);
