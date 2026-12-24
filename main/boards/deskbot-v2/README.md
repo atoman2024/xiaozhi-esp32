@@ -1,10 +1,10 @@
 # 小歪 V2（OpenDeskBotV2）小智固件
 
-适用于 ESP32-S3、16 MiB QIO Flash、8 MiB Octal PSRAM 的小歪 V2 定制主板，不适用于旧 XIAO 版。本目录目前只注册硬件参数和构建变体；可刷写镜像、云对话及外设功能还需板级运行时接入和验证。
+适用于 ESP32-S3、16 MiB QIO Flash、8 MiB Octal PSRAM 的小歪 V2 定制主板，不适用于旧 XIAO 版。首次刷写前请核对主板与摄像头批次。
 
 ## 构建和刷机
 
-在仓库根目录执行。ESP-IDF 最低为 v6.0.1，推荐 `release/v6.1`。板级实现合入后，按需选择一个变体构建：
+在仓库根目录执行。ESP-IDF 最低为 v6.0.1，推荐 `release/v6.1`。按需选择一个变体构建：
 
 ```sh
 python3 scripts/build.py deskbot-v2 --name deskbot-v2 --language zh-CN
@@ -16,7 +16,9 @@ python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
 | `deskbot-v2` | 标准 LVGL：状态栏、对话字幕、表情。 |
 | `deskbot-v2-emote` | EmoteDisplay：全屏动态表情，使用独立表情资源；不包含 LVGL 状态栏和照片预览。 |
 
-两者共用 `board.type=deskbot-v2`，但有不同的固件名和资源，不应跨变体做仅更新应用的 OTA。现有 Emote 资源默认规格为 `320_240`，须在两种镜像上分别检查实屏的四角、颜色、方向和裁切；不能假定 320×240 的资源原样适配 284×240 面板。相机本地预览与云看图不同；当前通用拍照 MCP 工具仍绑定 LVGL，Emote 的云看图需另行接入，两个变体均需验证云端视觉服务。
+两者共用 `board.type=deskbot-v2`，但有不同的固件名和资源，不应跨变体做仅更新应用的 OTA。现有 Emote 资源默认规格为 `320_240`，须在两种镜像上分别检查实屏的四角、颜色、方向和裁切。
+
+两种变体都可向已配置视觉服务的小智会话提供 `self.camera.take_photo`；仅 LVGL 同时显示本地照片预览。未检测到支持的相机时仍可配网和语音对话，不发布相机工具。相机存在但暂时无法出帧或视觉服务不可用时，该次请求失败，不阻塞播放或停止指令。
 
 两个变体都继承项目的 [16 MiB 分区表](../../../partitions/v2/16m.csv)（首 OTA 槽 `0x20000`、每槽 `0x3f0000`、8 MiB 资源分区）以及 ESP32-S3 的 QIO、Octal PSRAM 默认配置。原厂的应用分区和数据布局不同；从原厂迁移前备份原厂固件和数据，再用 `idf.py -p <串口> erase-flash` 擦除旧布局和配置。
 
@@ -25,6 +27,10 @@ python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
 ## Wi-Fi 和小智云
 
 两个变体都以 `WifiBoard` 直连小智云为目标。没有保存的网络时，默认进入热点配网；用手机等设备连接小歪提示的热点，在浏览器打开提示的网址，配置可联网的 2.4 GHz Wi-Fi。联网后按设备提示到[小智控制台](https://xiaozhi.me/)绑定。WebSocket 或 MQTT/UDP 由云端配置决定，不由显示变体决定。初次配网、云对话和设备语控不依赖原厂桌面应用或本地 PC 服务；USB 用于供电和维护，不兼容原厂 USB/LAN 媒体及控制协议。
+
+单击可用的 BOOT 键开始或打断对话，长按重新配网。播放时可用按键或已配置的唤醒词触发打断；这不等于无需唤醒词的普通说话可打断播报。两种变体默认关闭设备端和服务端 AEC，保留标准 S3 AFE；PDM 双槽并不提供扬声器参考。
+
+验证免唤醒词抢话时，须先确认目标账号、智能体及服务端支持 AEC 和实时对话；服务端试验必须用带时间戳的 MQTT/UDP 音频或 WebSocket v2（非 v1/v3）。检查服务可将上下行时间戳关联到同一轮播放，并在两种变体上实测 TTS 独播不自触发、用户单说能识别、真实双讲能及时停掉旧 TTS 且不吞掉新指令的开头。
 
 ## 硬件连线
 

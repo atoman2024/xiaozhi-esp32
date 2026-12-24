@@ -144,9 +144,9 @@ bool Protocol::EndMcpSession(const char* expected) {
 std::optional<Protocol::McpReplyRoute> Protocol::GetMcpReplyRoute(const cJSON* message) const {
     auto incoming_id = cJSON_GetObjectItemCaseSensitive(message, "session_id");
     std::lock_guard lock(mcp_route_mutex_);
-    if (!mcp_connection_ ||
-        (incoming_id && (!cJSON_IsString(incoming_id) ||
-                         (*incoming_id->valuestring && mcp_session_id_ != incoming_id->valuestring)))) {
+    if (!mcp_connection_ || (incoming_id && (!cJSON_IsString(incoming_id) ||
+                                             (*incoming_id->valuestring &&
+                                              mcp_session_id_ != incoming_id->valuestring)))) {
         return std::nullopt;
     }
     return McpReplyRoute{mcp_session_ ? mcp_session_ : mcp_connection_, mcp_connection_,

@@ -296,7 +296,8 @@ void McpServer::AddCommonTools() {
 
     auto camera = board.GetCamera();
     if (camera) {
-        auto tool = std::make_unique<McpTool>(
+        auto tool =
+            std::make_unique<McpTool>(
                 "self.camera.take_photo",
                 "Always remember you have a camera. If the user asks you to see something, use "
                 "this tool to take a photo and then explain it.\n"

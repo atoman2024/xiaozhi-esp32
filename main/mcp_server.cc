@@ -315,7 +315,8 @@ void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender,
         } else if (!context.modern && tool->background() && !SameConnection(connection, {})) {
             {
                 std::lock_guard lock(legacy_vision_mutex_);
-                if (!connection.expired() && SameConnection(connection, legacy_vision_connection_)) {
+                if (!connection.expired() &&
+                    SameConnection(connection, legacy_vision_connection_)) {
                     context.vision = legacy_vision_;
                 }
             }
@@ -391,7 +392,7 @@ void McpServer::ReplyError(const McpRequestContext& context, const std::string& 
 }
 
 void McpServer::ReplyToolError(const McpRequestContext& context, const std::string& message,
-                              const ResponseSender& response_sender) {
+                               const ResponseSender& response_sender) {
     if (context.modern) {
         std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
         error += JsonString(message.c_str());
@@ -515,8 +516,8 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
         return;
     }
 
-    auto run = [this, background, context, tool = std::move(tool),
-                arguments = std::move(arguments), response_sender, request_is_current]() {
+    auto run = [this, background, context, tool = std::move(tool), arguments = std::move(arguments),
+                response_sender, request_is_current]() {
         std::expected<std::string, std::string> result =
             std::unexpected("Request no longer current");
         if (!request_is_current || request_is_current()) {

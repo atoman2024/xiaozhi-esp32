@@ -11,7 +11,8 @@ class Esp32Camera : public Camera {
 public:
     struct Options {
         int ov3660_xclk_hz = 0;  // Optional alternate clock; restricts probing to OV2640/OV3660.
-        bool on_demand_jpeg = false;  // Only for boards that do not share the camera with other callers.
+        bool on_demand_jpeg =
+            false;  // Only for boards that do not share the camera with other callers.
     };
 
 private:

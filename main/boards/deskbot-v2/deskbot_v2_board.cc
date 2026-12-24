@@ -1,16 +1,18 @@
 #include "sdkconfig.h"
 
+#include <driver/spi_master.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_log.h>
-#include <driver/spi_master.h>
 
 #include <memory>
 
 #include "application.h"
 #include "button.h"
 #include "config.h"
+#include "deskbot_audio_codec.h"
+#include "deskbot_thermal_guard.h"
 #include "esp32_camera.h"
 #include "wifi_board.h"
 #if CONFIG_USE_EMOTE_MESSAGE_STYLE
@@ -22,7 +24,6 @@
 namespace {
 constexpr char kTag[] = "DeskbotV2";
 constexpr auto kDisplaySpiHost = SPI3_HOST;
-constexpr int kDisplayClockHz = 40 * 1000 * 1000;
 constexpr int kOv2640ClockHz = 10 * 1000 * 1000;
 constexpr int kOv3660ClockHz = 20 * 1000 * 1000;
 }  // namespace
@@ -34,11 +35,12 @@ private:
     std::unique_ptr<Display> display_;
     std::unique_ptr<Esp32Camera> camera_;
     std::unique_ptr<Button> boot_button_;
+    std::unique_ptr<DeskbotAudioCodec> audio_codec_;
 
     void InitializePanel() {
         spi_bus_config_t bus = {};
-        bus.sclk_io_num = DISPLAY_CLK_PIN;
-        bus.mosi_io_num = DISPLAY_MOSI_PIN;
+        bus.sclk_io_num = DISPLAY_SPI_SCK_PIN;
+        bus.mosi_io_num = DISPLAY_SPI_MOSI_PIN;
         bus.miso_io_num = GPIO_NUM_NC;
         bus.quadwp_io_num = GPIO_NUM_NC;
         bus.quadhd_io_num = GPIO_NUM_NC;
@@ -46,17 +48,17 @@ private:
         ESP_ERROR_CHECK(spi_bus_initialize(kDisplaySpiHost, &bus, SPI_DMA_CH_AUTO));
 
         esp_lcd_panel_io_spi_config_t io = {};
-        io.cs_gpio_num = DISPLAY_CS_PIN;
+        io.cs_gpio_num = DISPLAY_SPI_CS_PIN;
         io.dc_gpio_num = DISPLAY_DC_PIN;
         io.spi_mode = DISPLAY_SPI_MODE;
-        io.pclk_hz = kDisplayClockHz;
+        io.pclk_hz = DISPLAY_SPI_CLOCK_HZ;
         io.trans_queue_depth = 10;
         io.lcd_cmd_bits = 8;
         io.lcd_param_bits = 8;
         ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi(kDisplaySpiHost, &io, &panel_io_));
 
         esp_lcd_panel_dev_config_t panel_config = {};
-        panel_config.reset_gpio_num = DISPLAY_RST_PIN;
+        panel_config.reset_gpio_num = DISPLAY_RESET_PIN;
         panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
         panel_config.bits_per_pixel = 16;
         ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io_, &panel_config, &panel_));
@@ -106,8 +108,8 @@ private:
         config.fb_count = 2;
         config.fb_location = CAMERA_FB_IN_PSRAM;
         config.grab_mode = CAMERA_GRAB_LATEST;
-        camera_.reset(new Esp32Camera(config, {.ov3660_xclk_hz = kOv3660ClockHz,
-                                               .on_demand_jpeg = true}));
+        camera_.reset(
+            new Esp32Camera(config, {.ov3660_xclk_hz = kOv3660ClockHz, .on_demand_jpeg = true}));
         if (!camera_->IsInitialized()) {
             ESP_LOGW(kTag, "Camera unavailable; continuing without vision");
             camera_.reset();
@@ -127,17 +129,32 @@ private:
         boot_button_->OnLongPress([this]() { EnterWifiConfigMode(); });
     }
 
+    void InitializeAudio() {
+        audio_codec_ = std::make_unique<DeskbotAudioCodec>(
+            AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_SPK_GPIO_BCLK,
+            AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_CODEC_PA_PIN,
+            AUDIO_MIC_PDM_GPIO_CLK, AUDIO_MIC_PDM_GPIO_DATA);
+    }
+
 public:
     DeskbotV2Board() {
+        // Mute the active-high amplifier immediately, before reserving peripheral buffers.
+        ESP_ERROR_CHECK(gpio_set_level(AUDIO_CODEC_PA_PIN, 0));
+        ESP_ERROR_CHECK(gpio_set_direction(AUDIO_CODEC_PA_PIN, GPIO_MODE_OUTPUT));
         InitializePanel();
         // Reserve camera DMA memory before either display renderer or the audio codec starts.
         InitializeCamera();
         InitializeDisplay();
+        InitializeAudio();
         InitializeButtons();
     }
 
+    AudioCodec* GetAudioCodec() override { return audio_codec_.get(); }
     Display* GetDisplay() override { return display_.get(); }
     Camera* GetCamera() override { return camera_.get(); }
+    bool GetTemperature(float& celsius) override {
+        return DeskbotThermalGuard::GetInstance().GetTemperature(celsius);
+    }
 };
 
 DECLARE_BOARD(DeskbotV2Board);

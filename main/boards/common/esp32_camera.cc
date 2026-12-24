@@ -113,12 +113,12 @@ bool Esp32Camera::CaptureFreshJpeg() {
         if (!frame) {
             break;
         }
-        const auto started = static_cast<int64_t>(frame->timestamp.tv_sec) * 1000000 +
-                             frame->timestamp.tv_usec;
+        const auto started =
+            static_cast<int64_t>(frame->timestamp.tv_sec) * 1000000 + frame->timestamp.tv_usec;
         if (started >= requested && frame->format == PIXFORMAT_JPEG && frame->width == 320 &&
-            frame->height == 240 && frame->buf && frame->len >= 4 &&
-            frame->buf[0] == 0xff && frame->buf[1] == 0xd8 &&
-            frame->buf[frame->len - 2] == 0xff && frame->buf[frame->len - 1] == 0xd9) {
+            frame->height == 240 && frame->buf && frame->len >= 4 && frame->buf[0] == 0xff &&
+            frame->buf[1] == 0xd8 && frame->buf[frame->len - 2] == 0xff &&
+            frame->buf[frame->len - 1] == 0xd9) {
             current_fb_ = frame;
             break;
         }
@@ -325,7 +325,8 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
     uint8_t* jpeg_data = nullptr;
     size_t jpeg_size = jpeg_src_len;
     if (!borrowed_frame) {
-        bool ok = image_to_jpeg(jpeg_src_buf, jpeg_src_len, w, h, enc_fmt, 80, &jpeg_data, &jpeg_size);
+        bool ok =
+            image_to_jpeg(jpeg_src_buf, jpeg_src_len, w, h, enc_fmt, 80, &jpeg_data, &jpeg_size);
         ESP_LOGI(TAG, "JPEG encoding time: %ld ms",
                  static_cast<long>((esp_timer_get_time() - start_time) / 1000));
         if (!ok || jpeg_data == nullptr || jpeg_size == 0) {
