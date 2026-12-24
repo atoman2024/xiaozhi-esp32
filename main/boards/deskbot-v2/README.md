@@ -1,0 +1,51 @@
+# 小歪 V2（OpenDeskBotV2）小智固件
+
+适用于 ESP32-S3、16 MiB QIO Flash、8 MiB Octal PSRAM 的小歪 V2 定制主板，不适用于旧 XIAO 版。本目录目前只注册硬件参数和构建变体；可刷写镜像、云对话及外设功能还需板级运行时接入和验证。
+
+## 构建和刷机
+
+在仓库根目录执行。ESP-IDF 最低为 v6.0.1，推荐 `release/v6.1`。板级实现合入后，按需选择一个变体构建：
+
+```sh
+python3 scripts/build.py deskbot-v2 --name deskbot-v2 --language zh-CN
+python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
+```
+
+| 变体（`board.name`） | 显示 |
+|---|---|
+| `deskbot-v2` | 标准 LVGL：状态栏、对话字幕、表情。 |
+| `deskbot-v2-emote` | EmoteDisplay：全屏动态表情，使用独立表情资源；不包含 LVGL 状态栏和照片预览。 |
+
+两者共用 `board.type=deskbot-v2`，但有不同的固件名和资源，不应跨变体做仅更新应用的 OTA。现有 Emote 资源默认规格为 `320_240`，须在两种镜像上分别检查实屏的四角、颜色、方向和裁切；不能假定 320×240 的资源原样适配 284×240 面板。相机本地预览与云看图不同；当前通用拍照 MCP 工具仍绑定 LVGL，Emote 的云看图需另行接入，两个变体均需验证云端视觉服务。
+
+两个变体都继承项目的 [16 MiB 分区表](../../../partitions/v2/16m.csv)（首 OTA 槽 `0x20000`、每槽 `0x3f0000`、8 MiB 资源分区）以及 ESP32-S3 的 QIO、Octal PSRAM 默认配置。原厂的应用分区和数据布局不同；从原厂迁移前备份原厂固件和数据，再用 `idf.py -p <串口> erase-flash` 擦除旧布局和配置。
+
+首次迁移或切换界面变体时，使用所选变体的完整镜像（`build/merged-binary.bin`，地址 `0x0`），或在构建完该变体后运行 `idf.py -p <串口> flash monitor`，连同分区表和资源一起刷入。不要用原厂 PC 客户端仅写原应用分区。两次构建会复用同一个 `build/`，如需保留两份完整镜像，在构建下一变体前另存当前产物。
+
+## Wi-Fi 和小智云
+
+两个变体都以 `WifiBoard` 直连小智云为目标。没有保存的网络时，默认进入热点配网；用手机等设备连接小歪提示的热点，在浏览器打开提示的网址，配置可联网的 2.4 GHz Wi-Fi。联网后按设备提示到[小智控制台](https://xiaozhi.me/)绑定。WebSocket 或 MQTT/UDP 由云端配置决定，不由显示变体决定。初次配网、云对话和设备语控不依赖原厂桌面应用或本地 PC 服务；USB 用于供电和维护，不兼容原厂 USB/LAN 媒体及控制协议。
+
+## 硬件连线
+
+| 外设 | 信号和 GPIO |
+|---|---|
+| ST7789P（无触摸） | SCK 4、MOSI 5、CS 6、DC 7；RST 和背光接 3.3 V，无 GPIO 调光。SPI 模式 3，初始 40 MHz；横屏 284×240，反色、交换 X/Y、镜像 X、偏移 0/0。 |
+| PDM 麦克风 | CLK 1、DATA 2；输入 16 kHz。 |
+| NS4168 功放 | DOUT 40、BCLK 41、LRCK 42；输出 24 kHz。使能 GPIO45 高有效，也是启动绑带脚。 |
+| OV2640 / OV3660 | XCLK 14、SIOD 9、SIOC 10；D0–D7（Y2–Y9）= 39/18/8/17/38/47/21/13；VSYNC 11、HREF 12、PCLK 48，无 GPIO PWDN/RESET。默认水平和垂直均翻转，校正倒装 180°；两种镜头需分别确认能正常出帧。 |
+| BOOT / 原生 USB | BOOT 为 GPIO0，实物可达性需确认；GPIO19/20 保留给 USB。 |
+| 舵机 | GPIO15/16，X/Y 归属须核对实物，见下节。 |
+
+## 舵机与共享动作
+
+[指定上游的量产固件](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/hardware/firmware/deskbot_config.h#L61-L70)用 **X（水平）= GPIO16、Y（俯仰）= GPIO15**，而[原厂硬件探针](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/hardware/diagnostics/v2_hardware_probe/src/main.cpp#L7-L13)与[另一条 V2 固件线的接线说明](https://github.com/OpenDeskBot/brufik_in_one_v2/blob/bbfa017ffcb6237794697d527ca8b3d0bbbe2f9a/hardware/README_zh.md#L116-L127)标为 **X=GPIO15、Y=GPIO16**。原厂探针不驱动舵机，不能以其输出确认轴归属。
+
+`config.h` 保留量产固件的分配作为待核对的参考，`DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 默认关闭。未确认实物逐轴归属、方向和机械行程前，两路均不输出 PWM、不自动回中、不施加舵机力矩，也不允许无人看管的动作或语音触发。不要手动强推机构。已知原厂参考是 X 20–160°、Y 78–110°且反向；不能把这些逻辑限位用于轴归属未定的机器。
+
+确认接线且运动控制接入后，两个显示变体计划共享同一套原厂语义动作名，由小智设备端执行，不需要 PC 发动作序列。`self.head.play_action` 计划使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，而非 19 个独立工具，也不承诺复制原厂的动作时间线：
+
+- `center`、`look_left`、`look_right`、`look_up`、`look_down`
+- `look_upper_left`、`look_upper_right`、`look_lower_left`、`look_lower_right`
+- `nod_head`、`nod_head_fast`、`nod_head_slow`、`shake_head`、`shake_head_fast`、`shake_head_slow`
+- `clockwise`、`counterclockwise`、`dj`、`go_play`

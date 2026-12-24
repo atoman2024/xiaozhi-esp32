@@ -1,0 +1,29 @@
+{
+    "type": "deskbot-v2",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "deskbot-v2",
+            "sdkconfig_append": [
+                "CONFIG_OV2640_SUPPORT=y",
+                "CONFIG_OV3660_SUPPORT=y",
+                "CONFIG_XIAOZHI_CAMERA_MIRROR_CONFIGURED=y",
+                "CONFIG_XIAOZHI_CAMERA_HMIRROR=y",
+                "CONFIG_XIAOZHI_CAMERA_VFLIP=y"
+            ]
+        },
+        {
+            "name": "deskbot-v2-emote",
+            "sdkconfig_append": [
+                "CONFIG_OV2640_SUPPORT=y",
+                "CONFIG_OV3660_SUPPORT=y",
+                "CONFIG_XIAOZHI_CAMERA_MIRROR_CONFIGURED=y",
+                "CONFIG_XIAOZHI_CAMERA_HMIRROR=y",
+                "CONFIG_XIAOZHI_CAMERA_VFLIP=y",
+                "CONFIG_USE_EMOTE_MESSAGE_STYLE=y",
+                "CONFIG_FLASH_EXPRESSION_ASSETS=y",
+                "CONFIG_MMAP_FILE_NAME_LENGTH=32"
+            ]
+        }
+    ]
+}
