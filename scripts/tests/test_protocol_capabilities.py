@@ -105,6 +105,71 @@ class ProtocolCapabilitiesTest(unittest.TestCase):
             if result.returncode:
                 raise RuntimeError("Capability host compile failed:\n" + result.stderr)
             cls.binaries[aec] = binary
+        route_source = r'''
+            #include "protocol.h"
+            #include <cassert>
+            #define ESP_LOGE(...) ((void)0)
+        ''' + protocol[protocol.index("void Protocol::OnIncomingJson"):] + r'''
+            struct TestTransport : Protocol {
+                using Protocol::EndMcpSession;
+                using Protocol::SetMcpConnected;
+                using Protocol::SetMcpSession;
+                bool Start() override { return true; }
+                bool OpenAudioChannel() override { return true; }
+                void CloseAudioChannel(bool) override {}
+                bool IsAudioChannelOpened() const override { return true; }
+                bool SendAudio(std::unique_ptr<AudioStreamPacket>) override { return true; }
+                bool SendText(const std::string& text) override { sent = text; return true; }
+                std::string sent;
+            };
+            int main() {
+                TestTransport transport;
+                auto empty = cJSON_Parse(R"({"type":"mcp"})");
+                auto explicit_id = cJSON_Parse(R"({"type":"mcp","session_id":"id\"one"})");
+                assert(!transport.GetMcpReplyRoute(empty));
+                transport.SetMcpConnected(true);
+                auto warmup = transport.GetMcpReplyRoute(empty);
+                assert(warmup && warmup->session_id.empty());
+                assert(!transport.GetMcpReplyRoute(explicit_id));
+                transport.SetMcpSession("id\"one");
+                auto first = transport.GetMcpReplyRoute(explicit_id);
+                assert(first && first->IsCurrent() && warmup->IsCurrent());
+                assert(transport.GetMcpReplyRoute(empty)->session_id == "id\"one");
+                assert(!transport.EndMcpSession("wrong"));
+                transport.SendMcpReply(*first, "{}");
+                auto reply = cJSON_Parse(transport.sent.c_str());
+                assert(reply);
+                assert(std::string(cJSON_GetObjectItem(reply, "session_id")->valuestring) == "id\"one");
+                cJSON_Delete(reply);
+                transport.sent.clear();
+                assert(transport.EndMcpSession("id\"one"));
+                transport.SetMcpSession("id\"one");
+                assert(!first->IsCurrent());
+                transport.SendMcpReply(*first, "{}");
+                assert(transport.sent.empty());
+                transport.SendMcpReply(*warmup, "{}");
+                assert(transport.sent == R"({"session_id":"","type":"mcp","payload":{}})");
+                auto second = transport.GetMcpReplyRoute(explicit_id);
+                transport.SetMcpConnected(false);
+                transport.SetMcpConnected(true);
+                assert(!second->IsCurrent() && !warmup->IsCurrent());
+                cJSON_Delete(explicit_id);
+                cJSON_Delete(empty);
+            }
+        '''
+        routes = build / "routes.cc"
+        routes.write_text(route_source)
+        cls.route_binary = build / "routes"
+        result = subprocess.run(
+            compiler + ["-std=c++23", "-fno-exceptions", f"-I{ROOT / 'main/protocols'}",
+                        *flags, str(routes), *libs, "-o", str(cls.route_binary)],
+            capture_output=True, text=True,
+        )
+        if result.returncode:
+            raise RuntimeError("MCP reply route host compile failed:\n" + result.stderr)
+
+    def test_reply_route_expires_on_session_replacement_and_disconnect(self):
+        subprocess.run([str(self.route_binary)], check=True)
 
     def messages(self, body, aec=False, glyph=False):
         result = subprocess.run(

@@ -116,6 +116,58 @@ void Protocol::SendMcpMessage(const std::string& payload) {
     SendText(message);
 }
 
+void Protocol::SetMcpConnected(bool connected) {
+    std::lock_guard lock(mcp_route_mutex_);
+    mcp_connection_ = connected ? std::make_shared<const bool>(true) : nullptr;
+    mcp_session_.reset();
+    mcp_session_id_.clear();
+}
+
+void Protocol::SetMcpSession(std::string session_id) {
+    std::lock_guard lock(mcp_route_mutex_);
+    if (mcp_connection_) {
+        mcp_session_ = std::make_shared<const bool>(true);
+        mcp_session_id_ = std::move(session_id);
+    }
+}
+
+bool Protocol::EndMcpSession(const char* expected) {
+    std::lock_guard lock(mcp_route_mutex_);
+    if (expected && (!mcp_session_ || mcp_session_id_ != expected)) {
+        return false;
+    }
+    mcp_session_.reset();
+    mcp_session_id_.clear();
+    return true;
+}
+
+std::optional<Protocol::McpReplyRoute> Protocol::GetMcpReplyRoute(const cJSON* message) const {
+    auto incoming_id = cJSON_GetObjectItemCaseSensitive(message, "session_id");
+    std::lock_guard lock(mcp_route_mutex_);
+    if (!mcp_connection_ ||
+        (incoming_id && (!cJSON_IsString(incoming_id) ||
+                         (*incoming_id->valuestring && mcp_session_id_ != incoming_id->valuestring)))) {
+        return std::nullopt;
+    }
+    return McpReplyRoute{mcp_session_ ? mcp_session_ : mcp_connection_, mcp_connection_,
+                         mcp_session_id_};
+}
+
+void Protocol::SendMcpReply(const McpReplyRoute& route, const std::string& payload) {
+    auto id = cJSON_CreateString(route.session_id.c_str());
+    auto encoded_id = id ? cJSON_PrintUnformatted(id) : nullptr;
+    cJSON_Delete(id);
+    if (!encoded_id) {
+        return;
+    }
+    std::string message = std::string("{\"session_id\":") + encoded_id +
+                          ",\"type\":\"mcp\",\"payload\":" + payload + "}";
+    cJSON_free(encoded_id);
+    if (route.IsCurrent()) {
+        SendText(message);
+    }
+}
+
 bool Protocol::IsTimeout() const {
     const int kTimeoutSeconds = 120;
     auto now = std::chrono::steady_clock::now();

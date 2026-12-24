@@ -427,6 +427,7 @@ private:
     ToolCallback callback_;
     ContextToolCallback context_callback_ = nullptr;
     bool user_only_ = false;
+    bool background_ = false;
 
 public:
     McpTool(const std::string& name, const std::string& description, const PropertyList& properties,
@@ -441,10 +442,12 @@ public:
           context_callback_(callback) {}
 
     void set_user_only(bool user_only) { user_only_ = user_only; }
+    void set_background(bool background) { background_ = background; }
     inline const std::string& name() const { return name_; }
     inline const std::string& description() const { return description_; }
     inline const PropertyList& properties() const { return properties_; }
     inline bool user_only() const { return user_only_; }
+    bool background() const { return background_; }
 
     std::string to_json() const {
         std::vector<std::string> required = properties_.GetRequired();
@@ -598,6 +601,7 @@ public:
 class McpServer {
 public:
     using ResponseSender = std::function<void(const std::string&)>;
+    using RequestIsCurrent = std::function<bool()>;
     static McpServer& GetInstance() {
         static McpServer instance;
         return instance;
@@ -618,14 +622,16 @@ public:
                  const PropertyList& properties, ContextToolCallback callback);
     void AddUserOnlyTool(const std::string& name, const std::string& description,
                          const PropertyList& properties, ToolCallback callback);
-    void ParseMessage(const cJSON* json, ResponseSender response_sender = nullptr);
+    void ParseMessage(const cJSON* json, ResponseSender response_sender = nullptr,
+                      RequestIsCurrent request_is_current = nullptr,
+                      std::weak_ptr<const void> connection = {});
     void ParseMessage(const std::string& message, ResponseSender response_sender = nullptr);
 
 private:
     McpServer();
     ~McpServer();
 
-    void ParseCapabilities(const cJSON* capabilities);
+    void ParseCapabilities(const cJSON* capabilities, const std::weak_ptr<const void>& connection);
 
     void SendResponse(const std::string& payload, const ResponseSender& response_sender);
     void ReplyResult(const McpRequestContext& context, const std::string& result,
@@ -634,15 +640,21 @@ private:
                     const ResponseSender& response_sender);
     void ReplyError(const McpRequestContext& context, int code, const std::string& message,
                     const ResponseSender& response_sender, const std::string& data = {});
+    void ReplyToolError(const McpRequestContext& context, const std::string& message,
+                        const ResponseSender& response_sender);
 
     void GetToolsList(const McpRequestContext& context, const std::string& cursor,
                       bool list_user_only_tools, const ResponseSender& response_sender);
     std::shared_ptr<McpTool> FindTool(std::string_view name) const;
     void DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> tool,
-                    const cJSON* tool_arguments, ResponseSender response_sender);
+                    const cJSON* tool_arguments, ResponseSender response_sender,
+                    RequestIsCurrent request_is_current);
 
     mutable std::mutex tools_mutex_;
     std::vector<std::shared_ptr<McpTool>> tools_;
+    std::mutex legacy_vision_mutex_;
+    std::weak_ptr<const void> legacy_vision_connection_;
+    std::optional<McpRequestContext::VisionConfig> legacy_vision_;
 };
 
 #endif  // MCP_SERVER_H

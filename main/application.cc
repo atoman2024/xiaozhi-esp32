@@ -615,7 +615,7 @@ void Application::InitializeProtocol() {
         });
     });
 
-    protocol_->OnIncomingJson([this, display](const cJSON* root) {
+    protocol_->OnIncomingJson([this, display, protocol = protocol_.get()](const cJSON* root) {
         // Parse JSON data
         auto type = cJSON_GetObjectItem(root, "type");
         if (!cJSON_IsString(type)) {
@@ -715,8 +715,22 @@ void Application::InitializeProtocol() {
             }
         } else if (strcmp(type->valuestring, "mcp") == 0) {
             auto payload = cJSON_GetObjectItem(root, "payload");
-            if (cJSON_IsObject(payload)) {
-                McpServer::GetInstance().ParseMessage(payload);
+            auto route = protocol->GetMcpReplyRoute(root);
+            if (cJSON_IsObject(payload) && route) {
+                McpServer::GetInstance().ParseMessage(
+                    payload,
+                    [this, route = *route](const std::string& reply) {
+                        Schedule([this, route, reply]() {
+                            if (protocol_ && route.IsCurrent()) {
+                                protocol_->SendMcpReply(route, reply);
+                                if (route.IsCurrent() && mcp_broadcast_callback_) {
+                                    mcp_broadcast_callback_(reply);
+                                }
+                            }
+                        });
+                    },
+                    [lifetime = route->lifetime]() { return !lifetime.expired(); },
+                    route->connection);
             }
         } else if (strcmp(type->valuestring, "system") == 0) {
             auto command = cJSON_GetObjectItem(root, "command");

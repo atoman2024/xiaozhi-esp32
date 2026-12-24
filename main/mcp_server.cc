@@ -6,12 +6,16 @@
 #include "mcp_server.h"
 #include <esp_app_desc.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <new>
 #include <optional>
 #include <string_view>
 
@@ -136,6 +140,14 @@ bool ValidVisionConfig(const McpRequestContext::VisionConfig& vision) {
            std::none_of(vision.token.begin(), vision.token.end(),
                         [](unsigned char c) { return c == '\r' || c == '\n'; });
 }
+
+bool BoundedVisionConfig(const McpRequestContext::VisionConfig& vision) {
+    return vision.url.size() <= 2048 && vision.token.size() <= 2048;
+}
+
+bool SameConnection(const std::weak_ptr<const void>& a, const std::weak_ptr<const void>& b) {
+    return !a.owner_before(b) && !b.owner_before(a);
+}
 }  // namespace
 
 void McpServer::ParseMessage(const std::string& message, ResponseSender response_sender) {
@@ -148,16 +160,37 @@ void McpServer::ParseMessage(const std::string& message, ResponseSender response
     ParseMessage(json.get(), std::move(response_sender));
 }
 
-void McpServer::ParseCapabilities(const cJSON* capabilities) {
-    auto config = ReadVisionConfig(cJSON_GetObjectItem(capabilities, "vision"));
-    if (config) {
-        if (auto camera = Board::GetInstance().GetCamera()) {
-            camera->SetExplainUrl(config->url, config->token);
+void McpServer::ParseCapabilities(const cJSON* capabilities,
+                                  const std::weak_ptr<const void>& connection) {
+    auto camera = Board::GetInstance().GetCamera();
+    if (!camera) {
+        return;
+    }
+    auto vision = cJSON_GetObjectItem(capabilities, "vision");
+    auto config = ReadVisionConfig(vision);
+    if (camera->UseMcpVisionWorker() && !SameConnection(connection, {})) {
+        // Legacy MQTT initializes on the control connection, before any conversation.
+        // A later tool request must snapshot the credentials from that same connection.
+        std::lock_guard lock(legacy_vision_mutex_);
+        if (!connection.expired()) {
+            legacy_vision_connection_ = connection;
+            auto token = cJSON_GetObjectItemCaseSensitive(vision, "token");
+            legacy_vision_ = config && ValidVisionConfig(*config) && BoundedVisionConfig(*config) &&
+                                     (!token || cJSON_IsString(token))
+                                 ? std::move(config)
+                                 : std::nullopt;
         }
+    } else if (config) {
+        camera->SetExplainUrl(config->url, config->token);
     }
 }
 
-void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender) {
+void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender,
+                             RequestIsCurrent request_is_current,
+                             std::weak_ptr<const void> connection) {
+    if (request_is_current && !request_is_current()) {
+        return;
+    }
     McpRequestContext context;
     auto id = cJSON_GetObjectItemCaseSensitive(json, "id");
     if (cJSON_IsString(id)) {
@@ -225,7 +258,7 @@ void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender) 
     }
 
     if (method_name == "initialize" && !context.modern) {
-        ParseCapabilities(cJSON_GetObjectItem(params, "capabilities"));
+        ParseCapabilities(cJSON_GetObjectItem(params, "capabilities"), connection);
         std::string result =
             "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":";
         AppendServerInfo(result);
@@ -274,12 +307,26 @@ void McpServer::ParseMessage(const cJSON* json, ResponseSender response_sender) 
             auto token = cJSON_GetObjectItemCaseSensitive(vision, "token");
             context.vision = ReadVisionConfig(vision);
             if (!cJSON_IsObject(vision) || !context.vision || (token && !cJSON_IsString(token)) ||
-                !ValidVisionConfig(*context.vision)) {
+                !ValidVisionConfig(*context.vision) ||
+                (tool->background() && !BoundedVisionConfig(*context.vision))) {
                 ReplyError(context, -32602, "Invalid vision configuration", response_sender);
                 return;
             }
+        } else if (!context.modern && tool->background() && !SameConnection(connection, {})) {
+            {
+                std::lock_guard lock(legacy_vision_mutex_);
+                if (!connection.expired() && SameConnection(connection, legacy_vision_connection_)) {
+                    context.vision = legacy_vision_;
+                }
+            }
+            if (!context.vision) {
+                ReplyToolError(context, "Vision is not configured for this connection",
+                               response_sender);
+                return;
+            }
         }
-        DoToolCall(std::move(context), std::move(tool), arguments, std::move(response_sender));
+        DoToolCall(std::move(context), std::move(tool), arguments, std::move(response_sender),
+                   std::move(request_is_current));
     } else {
         ReplyError(context, -32601, "Method not implemented: " + std::string(method_name),
                    response_sender);
@@ -343,6 +390,18 @@ void McpServer::ReplyError(const McpRequestContext& context, const std::string& 
     ReplyError(context, -32603, message, response_sender);
 }
 
+void McpServer::ReplyToolError(const McpRequestContext& context, const std::string& message,
+                              const ResponseSender& response_sender) {
+    if (context.modern) {
+        std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
+        error += JsonString(message.c_str());
+        error += "}]}";
+        ReplyResult(context, error, response_sender);
+    } else {
+        ReplyError(context, message, response_sender);
+    }
+}
+
 void McpServer::GetToolsList(const McpRequestContext& context, const std::string& cursor,
                              bool list_user_only_tools, const ResponseSender& response_sender) {
     constexpr size_t kMaxPayloadSize = 8000;
@@ -404,7 +463,8 @@ void McpServer::GetToolsList(const McpRequestContext& context, const std::string
 }
 
 void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> tool,
-                           const cJSON* tool_arguments, ResponseSender response_sender) {
+                           const cJSON* tool_arguments, ResponseSender response_sender,
+                           RequestIsCurrent request_is_current) {
     PropertyList arguments = tool->properties();
     for (auto& argument : arguments) {
         bool found = false;
@@ -425,6 +485,10 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
                 validation = argument.set_value<double>(value->valuedouble);
                 found = true;
             } else if (argument.type() == kPropertyTypeString && cJSON_IsString(value)) {
+                if (tool->background() && strlen(value->valuestring) > 1024) {
+                    ReplyError(context, -32602, "Vision question is too long", response_sender);
+                    return;
+                }
                 validation = argument.set_value<std::string>(value->valuestring);
                 found = true;
             } else if (value != nullptr) {
@@ -443,21 +507,59 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
             return;
         }
     }
-    Application::GetInstance().Schedule([this, context = std::move(context), tool = std::move(tool),
-                                         arguments = std::move(arguments),
-                                         response_sender = std::move(response_sender)]() {
-        auto result = tool->Call(arguments, context);
-        if (!result) {
-            if (context.modern) {
-                std::string error = "{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":";
-                error += JsonString(result.error().c_str());
-                error += "}]}";
-                ReplyResult(context, error, response_sender);
-            } else {
-                ReplyError(context, result.error(), response_sender);
-            }
-            return;
+    const bool background = tool->background();
+    // Exactly one vision request in flight, with no pending frame or HTTP queue.
+    static std::atomic<bool> vision_busy = false;
+    if (background && vision_busy.exchange(true)) {
+        ReplyToolError(context, "Camera is busy", response_sender);
+        return;
+    }
+
+    auto run = [this, background, context, tool = std::move(tool),
+                arguments = std::move(arguments), response_sender, request_is_current]() {
+        std::expected<std::string, std::string> result =
+            std::unexpected("Request no longer current");
+        if (!request_is_current || request_is_current()) {
+            result = tool->Call(arguments, context);
         }
-        ReplyResult(context, *result, response_sender);
-    });
+        auto reply = [this, background, context, response_sender, request_is_current,
+                      result = std::move(result)]() {
+            if (!request_is_current || request_is_current()) {
+                if (result) {
+                    ReplyResult(context, *result, response_sender);
+                } else {
+                    ReplyToolError(context, result.error(), response_sender);
+                }
+            }
+            if (background) {
+                vision_busy = false;
+            }
+        };
+        if (background) {
+            Application::GetInstance().Schedule(std::move(reply));
+        } else {
+            reply();
+        }
+    };
+
+    if (!background) {
+        Application::GetInstance().Schedule(std::move(run));
+        return;
+    }
+
+    using Job = std::function<void()>;
+    auto job = new (std::nothrow) Job(std::move(run));
+    if (!job || xTaskCreate(
+                    [](void* arg) {
+                        {
+                            std::unique_ptr<Job> job(static_cast<Job*>(arg));
+                            (*job)();
+                        }
+                        vTaskDelete(nullptr);
+                    },
+                    "mcp_vision", 8192, job, 1, nullptr) != pdPASS) {
+        delete job;
+        vision_busy = false;
+        ReplyToolError(context, "Camera worker unavailable", response_sender);
+    }
 }

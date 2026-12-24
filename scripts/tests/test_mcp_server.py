@@ -35,23 +35,30 @@ class McpServerTest(unittest.TestCase):
                 #include <cstring>
                 #include <functional>
                 #include <iostream>
+                #include <mutex>
                 #include <string>
                 #include <utility>
                 #include <vector>
                 class Application {
                 public:
                     std::vector<std::function<void()>> pending;
+                    std::mutex mutex;
                     static Application& GetInstance() {
                         static Application app;
                         return app;
                     }
                     void Schedule(std::function<void()> fn) {
+                        std::lock_guard lock(mutex);
                         pending.push_back(std::move(fn));
                     }
                     void Drain() {
-                        while (!pending.empty()) {
-                            auto tasks = std::move(pending);
-                            pending.clear();
+                        while (true) {
+                            std::vector<std::function<void()>> tasks;
+                            {
+                                std::lock_guard lock(mutex);
+                                tasks.swap(pending);
+                            }
+                            if (tasks.empty()) return;
                             for (auto& task : tasks) task();
                         }
                     }
@@ -61,6 +68,7 @@ class McpServerTest(unittest.TestCase):
                     void Reboot() { std::abort(); }
                     bool UpgradeFirmware(const std::string&) { std::abort(); }
                 };
+                struct TaskPriorityReset { explicit TaskPriorityReset(int) {} };
                 class Settings {
                 public:
                     Settings(const std::string&, bool = false) {}
@@ -74,6 +82,20 @@ class McpServerTest(unittest.TestCase):
                 };
                 inline void vTaskDelay(int) { std::abort(); }
                 #define pdMS_TO_TICKS(value) (value)
+            ''',
+            "freertos/FreeRTOS.h": "#pragma once\nconstexpr int pdPASS = 1;\n",
+            "freertos/task.h": r'''
+                #pragma once
+                #include "FreeRTOS.h"
+                #include <thread>
+                inline std::thread vision_worker;
+                inline int xTaskCreate(void (*run)(void*), const char*, unsigned, void* arg,
+                                       unsigned, void*) {
+                    if (vision_worker.joinable()) std::abort();
+                    vision_worker = std::thread(run, arg);
+                    return pdPASS;
+                }
+                inline void vTaskDelete(void*) {}
             ''',
             "esp_system.h": r'''
                 #pragma once
@@ -132,6 +154,7 @@ class McpServerTest(unittest.TestCase):
             ''',
             "board.h": r'''
                 #pragma once
+                #include <atomic>
                 #include <cstdint>
                 #include <cstdlib>
                 #include <memory>
@@ -190,6 +213,10 @@ class McpServerTest(unittest.TestCase):
                 struct HostCamera : Camera {
                     std::string legacy_url, legacy_token;
                     int captures = 0;
+                    bool background = false;
+                    std::atomic<bool> explaining = false;
+                    std::atomic<bool> release_vision = false;
+                    bool UseMcpVisionWorker() const override { return background; }
                     void SetExplainUrl(const std::string& url, const std::string& token) override {
                         legacy_url = url; legacy_token = token;
                     }
@@ -202,6 +229,11 @@ class McpServerTest(unittest.TestCase):
                     std::expected<std::string, std::string> Explain(
                         const std::string& question, const std::string& url,
                         const std::string& token) override {
+                        if (background) {
+                            explaining = true;
+                            explaining.notify_all();
+                            release_vision.wait(false);
+                        }
                         if (url == "https://fail.example/") {
                             return std::unexpected("Upload failed");
                         }
@@ -230,6 +262,7 @@ class McpServerTest(unittest.TestCase):
             "lvgl_theme.h": "",
         }
         for name, contents in stubs.items():
+            (build / name).parent.mkdir(parents=True, exist_ok=True)
             (build / name).write_text(textwrap.dedent(contents), encoding="utf-8")
         driver = build / "driver.cc"
         driver.write_text(textwrap.dedent(r'''
@@ -238,6 +271,7 @@ class McpServerTest(unittest.TestCase):
             #include "press_to_talk_mcp_tool.h"
             #include "board.h"
             #include "nvs.h"
+            #include "freertos/task.h"
             int main(int argc, char** argv) {
                 auto& server = McpServer::GetInstance();
                 const std::string mode = argc > 2 ? argv[2] : "";
@@ -269,18 +303,25 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList&) -> ToolResult {
                             return Board::GetInstance().GetCamera()->captures;
                         });
-                    server.AddTool("self.camera.take_photo", "Take photo",
-                        PropertyList({Property("question", kPropertyTypeString)}),
-                        [](const PropertyList& args, const McpRequestContext& context) -> ToolResult {
-                            auto camera = Board::GetInstance().GetCamera();
-                            camera->Capture();
-                            auto question = args["question"].value<std::string>();
-                            auto value = context.vision
-                                ? camera->Explain(question, context.vision->url, context.vision->token)
-                                : camera->Explain(question);
-                            if (!value) return std::unexpected(value.error());
-                            return *value;
-                        });
+                    if (mode == "emote-vision") {
+                        Board::GetInstance().GetCamera()->background = true;
+                        server.AddCommonTools();
+                        server.AddTool("self.head.stop", "Stop the head", PropertyList(),
+                            [](const PropertyList&) -> ToolResult { return true; });
+                    } else {
+                        server.AddTool("self.camera.take_photo", "Take photo",
+                            PropertyList({Property("question", kPropertyTypeString)}),
+                            [](const PropertyList& args, const McpRequestContext& context) -> ToolResult {
+                                auto camera = Board::GetInstance().GetCamera();
+                                camera->Capture();
+                                auto question = args["question"].value<std::string>();
+                                auto value = context.vision
+                                    ? camera->Explain(question, context.vision->url, context.vision->token)
+                                    : camera->Explain(question);
+                                if (!value) return std::unexpected(value.error());
+                                return *value;
+                            });
+                    }
                 }
                 if (mode != "empty") {
                     server.AddUserOnlyTool("test.user", "User-only", PropertyList(),
@@ -333,6 +374,8 @@ class McpServerTest(unittest.TestCase):
                     };
                 }
                 std::string request;
+                auto route = std::make_shared<int>();
+                auto connection = std::make_shared<int>();
                 while (std::getline(std::cin, request)) {
                     if (request == ":set-key" || request == ":clear-key") {
                         if (McpTools::SaveTavilyApiKey(request == ":set-key" ? "tvly-host-test" : "") !=
@@ -341,6 +384,26 @@ class McpServerTest(unittest.TestCase):
                         if (McpTools::SaveFirecrawlApiKey(
                                 request == ":set-firecrawl-key" ? "fc-host-test" : "") != ESP_OK)
                             std::abort();
+                    } else if (request == ":await-vision") {
+                        Board::GetInstance().GetCamera()->explaining.wait(false);
+                    } else if (request == ":finish-vision") {
+                        auto camera = Board::GetInstance().GetCamera();
+                        auto& release = camera->release_vision;
+                        release = true;
+                        release.notify_all();
+                        vision_worker.join();
+                        release = false;
+                        camera->explaining = false;
+                    } else if (request == ":new-session") {
+                        route = std::make_shared<int>();
+                    } else if (request == ":reconnect") {
+                        route = std::make_shared<int>();
+                        connection = std::make_shared<int>();
+                    } else if (mode == "emote-vision") {
+                        CJsonUniquePtr json(cJSON_Parse(request.c_str()));
+                        server.ParseMessage(json.get(), sender,
+                            [lifetime = std::weak_ptr<int>(route)] { return !lifetime.expired(); },
+                            connection);
                     } else {
                         server.ParseMessage(request, sender);
                     }
@@ -365,7 +428,7 @@ class McpServerTest(unittest.TestCase):
                                     + probe.stderr)
         cls.executable = build / "mcp_test"
         compiled = subprocess.run(
-            compiler + ["-std=c++23", "-fno-exceptions", *cjson_flags,
+            compiler + ["-std=c++23", "-fno-exceptions", "-pthread", *cjson_flags,
                         f"-I{build}", f"-I{ROOT / 'main'}",
                         f"-I{ROOT / 'main/boards/common'}",
                         "-include", str(build / "platform.h"), str(driver),
@@ -383,7 +446,7 @@ class McpServerTest(unittest.TestCase):
             [str(self.executable), "custom-sender" if custom_sender else "default", mode],
             input="".join((request if isinstance(request, str) else json.dumps(request)) + "\n"
                           for request in requests),
-            text=True, encoding="utf-8", capture_output=True, check=True,
+            text=True, encoding="utf-8", capture_output=True, check=True, timeout=15,
         )
         responses = []
         try:
@@ -609,6 +672,43 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(response["error"]["data"], {
             "requiredCapabilities": {"extensions": {"me.xiaozhi/vision": {}}}})
         self.assertEqual(count["result"]["content"][0]["text"], "0")
+
+    def test_emote_camera_discovery_and_stop_while_vision_pending(self):
+        vision = {"url": "https://vision.example/"}
+        discover, tools, stop, busy, result = self.responses([
+            self.modern("discover", "server/discover"), self.modern("tools"),
+            self.photo("vision", vision), ":await-vision", self.call("stop", "self.head.stop", {}),
+            self.photo("busy", vision), ":finish-vision",
+        ], mode="emote-vision", expected_count=5)
+        self.assertIn("me.xiaozhi/vision", discover["result"]["capabilities"]["extensions"])
+        self.assertIn("self.camera.take_photo", [tool["name"] for tool in tools["result"]["tools"]])
+        self.assertEqual(stop["id"], "stop")
+        self.assertEqual(stop["result"]["content"][0]["text"], "true")
+        self.assertEqual(busy["result"]["content"][0]["text"], "Camera is busy")
+        self.assertTrue(busy["result"]["isError"])
+        self.assertEqual(result["id"], "vision")
+        self.assertEqual(result["result"]["content"][0]["text"], "https://vision.example/||look")
+
+    def test_emote_worker_drops_old_reply_and_frees_slot(self):
+        vision = {"url": "https://vision.example/"}
+        current, = self.responses([
+            self.photo("stale", vision), ":await-vision", ":new-session", ":finish-vision",
+            self.photo("current", vision), ":finish-vision",
+        ], mode="emote-vision", expected_count=1)
+        self.assertEqual(current["id"], "current")
+        self.assertFalse(current["result"]["isError"])
+
+    def test_emote_legacy_vision_prewarm_survives_hello_but_not_reconnect(self):
+        requests = [
+            self.legacy_init(), ":new-session",
+            self.call("warmed", "self.camera.take_photo", {"question": "look"}), ":finish-vision",
+            ":reconnect", self.call("unconfigured", "self.camera.take_photo", {"question": "look"}),
+        ]
+        _, warmed, unconfigured = self.responses(requests, mode="emote-vision", expected_count=3)
+        self.assertEqual(warmed["result"]["content"][0]["text"],
+                         "https://legacy.example/|legacy-secret|look")
+        self.assert_error(unconfigured, "unconfigured", -32603,
+                          "Vision is not configured for this connection")
 
     def test_invalid_vision_has_no_capture_side_effect(self):
         visions = [True, [], {}, {"url": 5}, {"url": ""},

@@ -31,7 +31,9 @@ class Esp32CameraUploadTest(unittest.TestCase):
 #include <expected>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -48,6 +50,9 @@ struct Frame {
     uint16_t width = 320, height = 240;
     int format = PIXFORMAT_JPEG;
 };
+using camera_fb_t = Frame;
+static int returned_frames;
+void esp_camera_fb_return(Frame*) { ++returned_frames; }
 static const std::string jpeg("\xff\xd8\0\xff\xd9", 5);
 static uint8_t* jpeg_allocation;
 bool image_to_jpeg(uint8_t*, size_t, uint16_t, uint16_t, int, int,
@@ -74,9 +79,12 @@ struct State {
     std::map<std::string, std::string> headers;
     std::string body, url;
     int writes = 0, closes = 0, status_reads = 0;
+    std::string answer;
+    size_t read_offset = 0;
 } state;
 class Http {
 public:
+    void SetTimeout(int timeout) { assert(timeout == 8000); }
     void SetHeader(const std::string& key, const std::string& value) {
         state.headers[key] = value;
     }
@@ -103,6 +111,13 @@ public:
     void Close() { ++state.closes; }
     std::expected<int, Error> GetStatusCode() { ++state.status_reads; return 200; }
     std::string ReadAll() { return "explained"; }
+    std::expected<int, Error> Read(char* data, size_t size) {
+        assert(returned_frames > 0);
+        const size_t count = std::min(size, state.answer.size() - state.read_offset);
+        std::memcpy(data, state.answer.data() + state.read_offset, count);
+        state.read_offset += count;
+        return count;
+    }
 };
 struct Network {
     std::unique_ptr<Http> CreateHttp(int id) {
@@ -118,6 +133,8 @@ struct SystemInfo { static std::string GetMacAddress() { return "device-id"; } }
 class Esp32Camera {
 public:
     Frame* current_fb_;
+    struct Options { bool on_demand_jpeg = false; } options_;
+    std::mutex explain_config_mutex_;
     uint8_t* encode_buf_ = nullptr;
     size_t encode_buf_size_ = 0;
     std::string explain_url_ = "https://legacy.example/", explain_token_ = "legacy-token";
@@ -153,6 +170,19 @@ int main() {
         assert(state.writes == 1 && state.closes == 1 && state.status_reads == 0);
         assert(!jpeg_allocation);
     }
+    Frame real_jpeg{reinterpret_cast<uint8_t*>(const_cast<char*>(jpeg.data())), jpeg.size()};
+    Esp32Camera single_flight{&real_jpeg, {.on_demand_jpeg = true}};
+    state = {};
+    state.answer = "look response";
+    auto result = single_flight.Explain("look");
+    assert(result && *result == state.answer && returned_frames == 1);
+    assert(state.body.find(jpeg) != std::string::npos && single_flight.current_fb_ == nullptr);
+    state = {};
+    state.answer.assign(4097, 'x');
+    single_flight.current_fb_ = &real_jpeg;
+    result = single_flight.Explain("look");
+    assert(!result && result.error() == "Failed to read bounded vision response");
+    assert(state.closes == 1 && returned_frames == 2 && single_flight.current_fb_ == nullptr);
 }
 '''.replace("// @METHODS@", methods)
         with tempfile.TemporaryDirectory() as directory:

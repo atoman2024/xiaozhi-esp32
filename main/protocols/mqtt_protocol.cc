@@ -81,6 +81,7 @@ MqttProtocol::~MqttProtocol() {
 bool MqttProtocol::Start() { return StartMqttClient(false); }
 
 bool MqttProtocol::StartMqttClient(bool report_error) {
+    SetMcpConnected(false);
     if (mqtt_ != nullptr) {
         ESP_LOGW(TAG, "Mqtt client already started");
         mqtt_.reset();
@@ -107,6 +108,7 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     mqtt_->SetKeepAlive(keepalive_interval);
 
     mqtt_->OnDisconnected([this]() {
+        SetMcpConnected(false);
         if (on_disconnected_ != nullptr) {
             on_disconnected_();
         }
@@ -116,6 +118,7 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
     });
 
     mqtt_->OnConnected([this]() {
+        SetMcpConnected(true);
         if (on_connected_ != nullptr) {
             on_connected_();
         }
@@ -141,7 +144,7 @@ bool MqttProtocol::StartMqttClient(bool report_error) {
             auto session_id = cJSON_GetObjectItem(root, "session_id");
             ESP_LOGI(TAG, "Received goodbye message, session_id: %s",
                      cJSON_IsString(session_id) ? session_id->valuestring : "null");
-            if (cJSON_IsString(session_id) && session_id_ == session_id->valuestring) {
+            if (cJSON_IsString(session_id) && EndMcpSession(session_id->valuestring)) {
                 auto alive = alive_;  // Capture alive flag
                 Application::GetInstance().Schedule([this, alive]() {
                     if (*alive) {
@@ -256,6 +259,7 @@ bool MqttProtocol::SendAudio(std::unique_ptr<AudioStreamPacket> packet) {
 
 void MqttProtocol::CloseAudioChannel(bool send_goodbye) {
     awaiting_hello_ = false;
+    EndMcpSession();
     std::shared_ptr<Udp> udp;
     {
         std::lock_guard<std::mutex> lock(channel_mutex_);
@@ -294,6 +298,7 @@ bool MqttProtocol::OpenAudioChannel() {
     }
 
     error_occurred_ = false;
+    EndMcpSession();
     session_id_ = "";
     uint64_t generation;
     std::shared_ptr<Udp> previous_udp;
@@ -605,6 +610,7 @@ void MqttProtocol::ParseServerHello(const cJSON* root) {
         local_sequence_ = 0;
         remote_sequence_ = 0;
     }
+    SetMcpSession(session_id_);
     hello_valid_ = true;
 }
 

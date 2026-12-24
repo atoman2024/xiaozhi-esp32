@@ -2,17 +2,22 @@
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <img_converters.h>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "board.h"
 #include "display.h"
 #include "esp32_camera.h"
 #include "esp_timer.h"
 #include "jpg/image_to_jpeg.h"
+#ifdef HAVE_LVGL
+#include "jpg/jpeg_to_image.h"
 #include "lvgl_display.h"
-#include "mcp_server.h"
+#endif
 #include "system_info.h"
 
 #define TAG "Esp32Camera"
@@ -30,14 +35,32 @@ static constexpr bool kConfiguredVFlip = false;
 #endif
 #endif
 
-Esp32Camera::Esp32Camera(const camera_config_t& config) {
+Esp32Camera::Esp32Camera(const camera_config_t& config) : Esp32Camera(config, Options{}) {}
+
+Esp32Camera::Esp32Camera(const camera_config_t& config, Options options) : options_(options) {
     esp_err_t err = esp_camera_init(&config);
+    auto active_xclk = config.xclk_freq_hz;
+    if (options_.ov3660_xclk_hz && options_.ov3660_xclk_hz != active_xclk) {
+        auto sensor = err == ESP_OK ? esp_camera_sensor_get() : nullptr;
+        if (err == ESP_ERR_CAMERA_NOT_DETECTED || (sensor && sensor->id.PID == OV3660_PID)) {
+            auto alternate = config;
+            active_xclk = alternate.xclk_freq_hz = options_.ov3660_xclk_hz;
+            err = esp_camera_reconfigure(&alternate);
+        }
+    }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_camera_init failed with error 0x%x", err);
         return;
     }
 
     sensor_t* s = esp_camera_sensor_get();
+    if (options_.ov3660_xclk_hz &&
+        (!s || (s->id.PID != OV2640_PID && s->id.PID != OV3660_PID) ||
+         (s->id.PID == OV2640_PID && active_xclk != config.xclk_freq_hz))) {
+        ESP_LOGW(TAG, "Unsupported camera or sensor clock");
+        esp_camera_deinit();
+        return;
+    }
     if (s) {
         if (s->id.PID == GC0308_PID) {
             s->set_hmirror(s, 0);  // Control camera mirror: 1 for mirror, 0 for normal
@@ -46,7 +69,8 @@ Esp32Camera::Esp32Camera(const camera_config_t& config) {
         s->set_hmirror(s, kConfiguredHMirror ? 1 : 0);
         s->set_vflip(s, kConfiguredVFlip ? 1 : 0);
 #endif
-        ESP_LOGI(TAG, "Camera initialized: format=%d", config.pixel_format);
+        ESP_LOGI(TAG, "Camera initialized: PID=0x%x format=%d XCLK=%d Hz", s->id.PID,
+                 config.pixel_format, active_xclk);
     }
 
     streaming_on_ = true;
@@ -69,8 +93,55 @@ Esp32Camera::~Esp32Camera() {
 }
 
 void Esp32Camera::SetExplainUrl(const std::string& url, const std::string& token) {
+    std::lock_guard lock(explain_config_mutex_);
     explain_url_ = url;
     explain_token_ = token;
+}
+
+bool Esp32Camera::CaptureFreshJpeg() {
+    if (current_fb_) {
+        esp_camera_fb_return(std::exchange(current_fb_, nullptr));
+    }
+    const int64_t requested = esp_timer_get_time();
+    constexpr int64_t kFrameWaitUs = 1500 * 1000;
+    while (esp_timer_get_time() - requested < kFrameWaitUs) {
+        if (!esp_camera_available_frames()) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        auto frame = esp_camera_fb_get();
+        if (!frame) {
+            break;
+        }
+        const auto started = static_cast<int64_t>(frame->timestamp.tv_sec) * 1000000 +
+                             frame->timestamp.tv_usec;
+        if (started >= requested && frame->format == PIXFORMAT_JPEG && frame->width == 320 &&
+            frame->height == 240 && frame->buf && frame->len >= 4 &&
+            frame->buf[0] == 0xff && frame->buf[1] == 0xd8 &&
+            frame->buf[frame->len - 2] == 0xff && frame->buf[frame->len - 1] == 0xd9) {
+            current_fb_ = frame;
+            break;
+        }
+        esp_camera_fb_return(frame);
+    }
+    if (!current_fb_) {
+        ESP_LOGW(TAG, "Camera did not provide a fresh QVGA JPEG");
+        return false;
+    }
+
+#ifdef HAVE_LVGL
+    // Emote still uploads the same JPEG, but doesn't allocate local preview pixels.
+    auto display = Board::GetInstance().GetDisplay();
+    uint8_t* preview = nullptr;
+    size_t size, width, height, stride;
+    if (display &&
+        jpeg_to_image_fit(current_fb_->buf, current_fb_->len, display->width(), display->height(),
+                          &preview, &size, &width, &height, &stride) == ESP_OK) {
+        display->SetPreviewImage(std::make_unique<LvglAllocatedImage>(
+            preview, size, width, height, stride, LV_COLOR_FORMAT_RGB565));
+    }
+#endif
+    return true;
 }
 
 bool Esp32Camera::Capture() {
@@ -80,6 +151,9 @@ bool Esp32Camera::Capture() {
 
     if (!streaming_on_) {
         return false;
+    }
+    if (options_.on_demand_jpeg) {
+        return CaptureFreshJpeg();
     }
 
     // Get the latest frame, discard old frames for real-time performance
@@ -125,6 +199,7 @@ bool Esp32Camera::Capture() {
             memcpy(encode_buf_, current_fb_->buf, data_size);
         }
 
+#ifdef HAVE_LVGL
         // Allocate separate buffer for preview display
         uint8_t* preview_data =
             (uint8_t*)heap_caps_malloc(data_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -139,6 +214,7 @@ bool Esp32Camera::Capture() {
                 heap_caps_free(preview_data);
             }
         }
+#endif
     } else if (current_fb_->format == PIXFORMAT_JPEG) {
         // JPEG format preview usually requires decoding, skip preview display for now, just log
         ESP_LOGW(TAG, "JPEG capture success, len=%zu, but not supported for preview",
@@ -175,18 +251,34 @@ bool Esp32Camera::SetSwapBytes(bool enabled) {
 }
 
 std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& question) {
-    return Explain(question, explain_url_, explain_token_);
+    std::string url, token;
+    {
+        std::lock_guard lock(explain_config_mutex_);
+        url = explain_url_;
+        token = explain_token_;
+    }
+    return Explain(question, url, token);
 }
 
 std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& question,
                                                              const std::string& url,
                                                              const std::string& token) {
+    // The single-flight JPEG path returns its frame even on early HTTP errors; legacy callers
+    // retain their frame and can explain it again.
+    auto borrowed_frame = std::unique_ptr<camera_fb_t, decltype(&esp_camera_fb_return)>(
+        options_.on_demand_jpeg ? std::exchange(current_fb_, nullptr) : nullptr,
+        esp_camera_fb_return);
+    auto frame = borrowed_frame ? borrowed_frame.get() : current_fb_;
     if (url.empty()) {
         return std::unexpected("Image explain URL or token is not set");
     }
 
-    if (current_fb_ == nullptr) {
+    if (frame == nullptr) {
         return std::unexpected("No camera frame captured");
+    }
+    if (options_.on_demand_jpeg &&
+        (question.size() > 1024 || url.size() > 2048 || token.size() > 2048)) {
+        return std::unexpected("Vision request exceeds size limit");
     }
 
     // Encode synchronously and take ownership of the whole JPEG buffer. The
@@ -194,10 +286,10 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
     // being assembled into one std::string: the server (ALB) rejects chunked
     // uploads, and a std::string that fails to grow aborts the firmware because
     // C++ exceptions are disabled.
-    const uint16_t w = current_fb_->width;
-    const uint16_t h = current_fb_->height;
+    const uint16_t w = frame->width;
+    const uint16_t h = frame->height;
     v4l2_pix_fmt_t enc_fmt;
-    switch (current_fb_->format) {
+    switch (frame->format) {
         case PIXFORMAT_RGB565:
             enc_fmt = V4L2_PIX_FMT_RGB565;
             break;
@@ -217,27 +309,30 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
             enc_fmt = V4L2_PIX_FMT_RGB24;
             break;
         default:
-            ESP_LOGE(TAG, "Unsupported pixel format: %d", current_fb_->format);
+            ESP_LOGE(TAG, "Unsupported pixel format: %d", frame->format);
             return std::unexpected("Unsupported pixel format");
     }
 
     // Use encode buffer for RGB565, otherwise use original frame buffer
-    uint8_t* jpeg_src_buf = current_fb_->buf;
-    size_t jpeg_src_len = current_fb_->len;
-    if (current_fb_->format == PIXFORMAT_RGB565 && encode_buf_ != nullptr) {
+    uint8_t* jpeg_src_buf = frame->buf;
+    size_t jpeg_src_len = frame->len;
+    if (frame->format == PIXFORMAT_RGB565 && encode_buf_ != nullptr) {
         jpeg_src_buf = encode_buf_;
-        jpeg_src_len = encode_buf_size_;
+        jpeg_src_len = static_cast<size_t>(w) * h * 2;
     }
 
-    int64_t start_time = esp_timer_get_time();
+    const int64_t start_time = esp_timer_get_time();
     uint8_t* jpeg_data = nullptr;
-    size_t jpeg_size = 0;
-    bool ok = image_to_jpeg(jpeg_src_buf, jpeg_src_len, w, h, enc_fmt, 80, &jpeg_data, &jpeg_size);
-    ESP_LOGI(TAG, "JPEG encoding time: %ld ms", int((esp_timer_get_time() - start_time) / 1000));
-    if (!ok || jpeg_data == nullptr || jpeg_size == 0) {
-        free(jpeg_data);
-        ESP_LOGE(TAG, "JPEG encoder failed or produced empty output");
-        return std::unexpected("Failed to encode image to JPEG");
+    size_t jpeg_size = jpeg_src_len;
+    if (!borrowed_frame) {
+        bool ok = image_to_jpeg(jpeg_src_buf, jpeg_src_len, w, h, enc_fmt, 80, &jpeg_data, &jpeg_size);
+        ESP_LOGI(TAG, "JPEG encoding time: %ld ms",
+                 static_cast<long>((esp_timer_get_time() - start_time) / 1000));
+        if (!ok || jpeg_data == nullptr || jpeg_size == 0) {
+            free(jpeg_data);
+            ESP_LOGE(TAG, "JPEG encoder failed or produced empty output");
+            return std::unexpected("Failed to encode image to JPEG");
+        }
     }
 
     const std::string boundary = "----ESP32_CAMERA_BOUNDARY";
@@ -252,6 +347,14 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
 
     auto network = Board::GetInstance().GetNetwork();
     auto http = network->CreateHttp(3);
+    constexpr int kIoTimeoutMs = 8000;
+    auto timed_out = [&]() {
+        return options_.on_demand_jpeg &&
+               esp_timer_get_time() - start_time >= kIoTimeoutMs * 1000LL;
+    };
+    if (options_.on_demand_jpeg) {
+        http->SetTimeout(kIoTimeoutMs);
+    }
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     http->SetHeader("Client-Id", Board::GetInstance().GetUuid().c_str());
     if (!token.empty()) {
@@ -263,15 +366,20 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
     http->SetHeader("Content-Length",
                     std::to_string(head.size() + jpeg_size + tail.size()));
     if (auto opened = http->Open("POST", url); !opened) {
-        free(jpeg_data);
+        if (jpeg_data) {
+            free(jpeg_data);
+        }
         ESP_LOGE(TAG, "Failed to upload photo: %s", opened.error().ToString().c_str());
         http->Close();
         return std::unexpected("Failed to upload photo");
     }
 
-    auto write_all = [&http](const void* data, size_t size) -> bool {
+    auto write_all = [&http, &timed_out](const void* data, size_t size) -> bool {
         const char* ptr = static_cast<const char*>(data);
         while (size > 0) {
+            if (timed_out()) {
+                return false;
+            }
             auto written = http->Write(ptr, size);
             if (!written || *written <= 0 || static_cast<size_t>(*written) > size) {
                 return false;
@@ -283,10 +391,13 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
     };
 
     bool uploaded = write_all(head.data(), head.size()) &&
-                    write_all(jpeg_data, jpeg_size) &&
+                    write_all(jpeg_data ? jpeg_data : jpeg_src_buf, jpeg_size) &&
                     write_all(tail.data(), tail.size());
-    free(jpeg_data);
-    if (!uploaded) {
+    if (jpeg_data) {
+        free(jpeg_data);
+    }
+    borrowed_frame.reset();  // Return the frame before the backend generates its answer.
+    if (!uploaded || timed_out()) {
         ESP_LOGE(TAG, "Failed to upload photo body");
         http->Close();
         return std::unexpected("Failed to upload photo");
@@ -306,13 +417,27 @@ std::expected<std::string, std::string> Esp32Camera::Explain(const std::string& 
         return std::unexpected("Failed to upload photo");
     }
 
-    std::string result = http->ReadAll();
+    std::string result;
+    if (options_.on_demand_jpeg) {
+        constexpr size_t kMaxAnswer = 4096;
+        char buffer[512];
+        do {
+            auto received = http->Read(buffer, sizeof(buffer));
+            if (!received || *received < 0 || static_cast<size_t>(*received) > sizeof(buffer) ||
+                result.size() + *received > kMaxAnswer || timed_out()) {
+                http->Close();
+                return std::unexpected("Failed to read bounded vision response");
+            }
+            if (*received == 0) {
+                break;
+            }
+            result.append(buffer, *received);
+        } while (true);
+    } else {
+        result = http->ReadAll();
+    }
     http->Close();
 
-    size_t remain_stack_size = uxTaskGetStackHighWaterMark(nullptr);
-    ESP_LOGI(TAG,
-             "Explain image size=%dx%d, compressed size=%d, remain stack size=%d, question=%s\n%s",
-             current_fb_->width, current_fb_->height, (int)jpeg_size, (int)remain_stack_size,
-             question.c_str(), result.c_str());
+    ESP_LOGI(TAG, "Vision reply: %u bytes for %ux%u image", (unsigned)result.size(), w, h);
     return result;
 }

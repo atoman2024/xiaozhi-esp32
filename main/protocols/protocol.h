@@ -4,6 +4,9 @@
 #include <cJSON.h>
 #include <chrono>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +47,18 @@ class Protocol {
 public:
     virtual ~Protocol() = default;
 
+    // A reply belongs to the connection (and, if open, conversation) that received it.
+    // The transport alone owns these lifetimes; queued work cannot extend them.
+    struct McpReplyRoute {
+        std::weak_ptr<const void> lifetime;
+        std::weak_ptr<const void> connection;
+        std::string session_id;
+        bool IsCurrent() const { return !lifetime.expired(); }
+    };
+
+    std::optional<McpReplyRoute> GetMcpReplyRoute(const cJSON* message) const;
+    void SendMcpReply(const McpReplyRoute& route, const std::string& payload);
+
     // Shared device capability source for transport hello and OTA protocol.features.
     static void AddClientCapabilities(cJSON* root, bool include_text_font = true);
 
@@ -73,6 +88,10 @@ public:
     virtual void SendMcpMessage(const std::string& message);
 
 protected:
+    void SetMcpConnected(bool connected);
+    void SetMcpSession(std::string session_id);
+    bool EndMcpSession(const char* expected = nullptr);
+
     std::function<void(const cJSON* root)> on_incoming_json_;
     std::function<void(std::unique_ptr<AudioStreamPacket> packet)> on_incoming_audio_;
     std::function<void()> on_audio_channel_opened_;
@@ -91,6 +110,12 @@ protected:
     virtual void SetError(const std::string& message);
     void SetError(const std::string& message, const std::string& detail);
     virtual bool IsTimeout() const;
+
+private:
+    mutable std::mutex mcp_route_mutex_;
+    std::shared_ptr<const bool> mcp_connection_;
+    std::shared_ptr<const bool> mcp_session_;
+    std::string mcp_session_id_;
 };
 
 #endif  // PROTOCOL_H

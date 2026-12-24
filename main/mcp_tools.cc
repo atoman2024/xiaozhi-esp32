@@ -292,10 +292,12 @@ void McpServer::AddCommonTools() {
                     return false;
                 });
     }
+#endif
 
     auto camera = board.GetCamera();
     if (camera) {
-        AddTool("self.camera.take_photo",
+        auto tool = std::make_unique<McpTool>(
+                "self.camera.take_photo",
                 "Always remember you have a camera. If the user asks you to see something, use "
                 "this tool to take a photo and then explain it.\n"
                 "Args:\n"
@@ -308,7 +310,7 @@ void McpServer::AddCommonTools() {
                     if (camera == nullptr) {
                         return std::unexpected("Camera unavailable");
                     }
-                    // Lower the priority to do the camera capture
+                    // Legacy cameras share their state with main-task callers.
                     TaskPriorityReset priority_reset(1);
 
                     if (!camera->Capture()) {
@@ -323,8 +325,9 @@ void McpServer::AddCommonTools() {
                     }
                     return std::move(*result);
                 });
+        tool->set_background(camera->UseMcpVisionWorker());
+        AddTool(std::move(tool));
     }
-#endif
 
     if (McpTools::HasTavilyApiKey()) {
         SetTavilyToolEnabled(*this, true);
