@@ -1,5 +1,6 @@
 """Compile the real Deskbot controller against deterministic host SDK doubles."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -36,6 +37,7 @@ class DeskbotServoTests(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         build = Path(tmp.name)
         headers = {
+            "sdkconfig.h": "#pragma once\n",
             "driver/gpio.h": """
                 #pragma once
                 enum gpio_num_t { GPIO_NUM_NC = -1, GPIO_NUM_15 = 15, GPIO_NUM_16 = 16 };
@@ -126,18 +128,25 @@ class DeskbotServoTests(unittest.TestCase):
             path = build / path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(textwrap.dedent(content))
-        cls.binary = build / "servo-test"
+        cls.build = build
+        cls.compiler_flags = [*compiler, *flags, "-Wall", "-Wextra", "-Werror"]
+        cls.binary = cls.compile_driver("servo-test")
+
+    @classmethod
+    def compile_driver(cls, name, defines=()):
+        binary = cls.build / name
         subprocess.run(
             [
-                *compiler, *flags, "-Wall", "-Wextra", "-Werror",
-                "-I", str(build), "-I", str(MAIN), "-I", str(BOARD),
+                *cls.compiler_flags, *defines,
+                "-I", str(cls.build), "-I", str(MAIN), "-I", str(BOARD),
                 str(BOARD / "deskbot_servo_controller.cc"),
                 str(Path(__file__).with_name("deskbot_servo_controller_test.cc")),
-                "-lcjson", "-o", str(cls.binary),
+                "-lcjson", "-o", str(binary),
             ],
             check=True,
             timeout=60,
         )
+        return binary
 
     def run_case(self, name):
         subprocess.run([self.binary, name], check=True, timeout=10)
@@ -166,3 +175,23 @@ class DeskbotServoTests(unittest.TestCase):
     def test_voice_tools_and_independent_presets(self):
         self.run_case("voice")
         self.run_case("presets")
+
+    def test_build_profiles_gate_motion_and_use_official_axes(self):
+        config = json.loads((BOARD / "config.json").read_text())
+        builds = {build["name"]: build["sdkconfig_append"] for build in config["builds"]}
+        for name, official, style in (
+            ("deskbot-v2", False, "DEFAULT"),
+            ("deskbot-v2-emote", False, "EMOTE"),
+            ("deskbot-v2-official-v09", True, "DEFAULT"),
+            ("deskbot-v2-emote-official-v09", True, "EMOTE"),
+        ):
+            with self.subTest(name=name):
+                settings = builds[name]
+                option = "CONFIG_DESKBOT_V2_OFFICIAL_V09_HEAD"
+                self.assertIn(f"{option}={'y' if official else 'n'}", settings)
+                self.assertEqual("CONFIG_USE_EMOTE_MESSAGE_STYLE=y" in settings, style == "EMOTE")
+                binary = self.compile_driver(name, [
+                    f"-D{option}={int(official)}",
+                    f"-DCONFIG_USE_{style}_MESSAGE_STYLE=1",
+                ])
+                subprocess.run([binary, "head_profile"], check=True, timeout=10)

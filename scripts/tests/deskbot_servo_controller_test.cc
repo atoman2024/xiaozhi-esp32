@@ -14,6 +14,7 @@
 #include <thread>
 #include <utility>
 
+#include "deskbot_head.h"
 #include "mcp_server.h"
 
 // Only the platform is doubled. This thread runs the real controller task with a logical
@@ -548,6 +549,52 @@ void Presets() {
         assert(head.PlayAction("other") == Result::kInvalid);
     }
 }
+
+void HeadProfile() {
+    constexpr uint32_t kCenterDuty = 1229;  // 1500 us at 50 Hz and 14 bits.
+    Controller head(deskbot_v2::kHeadPins);
+    const bool armed = deskbot_v2::InitializeHead(head, McpServer::GetInstance());
+    assert(voice.contains("self.head.stop") && voice.contains("self.head.get_status"));
+    assert(armed == deskbot_v2::kEnableHeadMotion);
+    assert(writes[0] == 0 && writes[1] == 0 && duty[0] == 0 && duty[1] == 0);
+    if (!armed) {
+        assert(voice.size() == 2 && timer_configs == 0 && stops == 0);
+        return;
+    }
+
+    assert(voice.size() == 4 && voice.contains("self.head.set_angle"));
+    assert(configured_pins[0] == GPIO_NUM_16 && configured_pins[1] == GPIO_NUM_15);
+    Advance(10);
+    assert(writes[0] == 0 && writes[1] == 0);
+    auto& play = voice.at("self.head.play_action");
+    auto properties = play.properties;
+    for (auto& property : properties) {
+        if (property.name() == "action") {
+            assert(property.set_value(std::string("look_left")));
+        }
+    }
+    assert(play.call(properties));
+    Finish(head);
+    assert(Pan(head) == 58 && !head.GetStatus().y.has_commanded);
+    assert(writes[0] > 0 && duty[0] < kCenterDuty && writes[1] == 0);
+    auto& stop = voice.at("self.head.stop");
+    assert(stop.call(stop.properties) && duty[0] == 0 && duty[1] == 0);
+
+    const auto x_writes = writes[0];
+    for (auto& property : properties) {
+        if (property.name() == "action") {
+            assert(property.set_value(std::string("look_up")));
+        }
+    }
+    assert(play.call(properties));
+    Finish(head);
+    assert(Tilt(head) == 83 && writes[0] == x_writes && writes[1] > 0 && duty[1] > kCenterDuty);
+    const auto y_writes = writes[1];
+    head.InhibitPwmForThermal();
+    assert(!play.call(properties) && duty[0] == 0 && duty[1] == 0);
+    Advance(10);
+    assert(writes[0] == x_writes && writes[1] == y_writes);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -564,6 +611,7 @@ int main(int argc, char** argv) {
         {"presets", Presets},
         {"inhibit_race", InhibitRace},
         {"heat_delayed_wake", HeatDelayedWake},
+        {"head_profile", HeadProfile},
     };
     cases.at(argv[1])();
 }
