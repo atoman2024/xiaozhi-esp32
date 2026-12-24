@@ -289,7 +289,16 @@ struct MqttProtocol {
     uint64_t channel_generation_ = 0;
     std::atomic<bool> awaiting_hello_{false};
     std::string session_id_ = "test-session";
-    std::function<void()> on_audio_channel_closed_ = [this] { ++closes; };
+    // Stand in for the base Protocol's reply route, independent of the UDP channel.
+    std::shared_ptr<int> mcp_session_;
+    bool EndMcpSession() {
+        mcp_session_.reset();
+        return true;
+    }
+    std::function<void()> on_audio_channel_closed_ = [this] {
+        assert(!mcp_session_ && !awaiting_hello_);
+        ++closes;
+    };
     bool SendText(const std::string&);
     bool SendAudio(std::unique_ptr<AudioStreamPacket>);
     bool CryptAesCtr(const uint8_t* input, size_t size, const uint8_t*, uint8_t* output) {
@@ -322,6 +331,7 @@ int main() {
         auto channel = std::make_shared<MqttProtocol::ProbeChannel>(ssrc);
         for (int i = 0; i < 16; ++i) channel->key[i] = i;
         protocol.probe_channel_ = channel;
+        protocol.mcp_session_ = std::make_shared<int>();
         protocol.error_occurred_ = false;
         protocol.receive_timed_out = false;
         channel->probe.Poll(0);
@@ -428,7 +438,11 @@ int main() {
     clock_us = 1000000;
     protocol.ProcessPending(); // stale/coalesced timer event cannot retransmit
     assert(udp->sent.size() == 1 && protocol.timer.due == 15000000);
+    std::weak_ptr<int> closing_route = protocol.mcp_session_;
+    assert(!closing_route.expired());
+    protocol.awaiting_hello_ = true;
     protocol.CloseAudioChannel();
+    assert(closing_route.expired() && !protocol.awaiting_hello_);
     protocol.ProcessPending(); // stale event after close
     assert(!protocol.timer.active && udp->sent.size() == 1);
 
@@ -563,8 +577,11 @@ int main() {
     std::thread reopening_callback([wire, reply] { wire->Deliver(reply); });
     protocol.channel_mutex_.WaitForReceiver();
     held.unlock();
+    std::weak_ptr<int> old_route = protocol.mcp_session_;
     protocol.CloseAudioChannel(false);
+    assert(old_route.expired());
     auto reopened = wire_session();
+    std::weak_ptr<int> reopened_route = protocol.mcp_session_;
     reopened->key[0] ^= 1;
     auto reopened_wire = protocol.udp_;
     protocol.ProcessPending();
@@ -573,6 +590,7 @@ int main() {
     protocol.channel_mutex_.ReleaseReceiver();
     reopening_callback.join();
     assert(protocol.probe_channel_ == reopened && !reopened->receiving_pong.load());
+    assert(!reopened_route.expired() && reopened_route.lock() == protocol.mcp_session_);
     assert(logs.size() == reopen_samples && protocol.timer.due == reopen_due);
     assert(reopened->probe.Matches(reinterpret_cast<const uint8_t*>(reply.data()), clock_us));
     wire->Deliver(reply); // old callback entering after reopen, not just one already waiting
