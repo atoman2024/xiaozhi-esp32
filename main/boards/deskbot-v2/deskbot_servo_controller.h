@@ -96,8 +96,8 @@ public:
     // Local maintenance only. Never register this as a cloud tool, even user-only.
     // Idle release cannot be disabled. Persists on success; returns false on NVS failure.
     bool SetIdleRelaxMs(int milliseconds);
-    // Register once for the board-owned instance. Only motion, stop and read-only status.
-    void RegisterVoiceTools(McpServer& server);
+    // Register once for the board-owned instance. An unarmed build exposes stop/status only.
+    void RegisterVoiceTools(McpServer& server, bool advertise_motion);
 
 private:
     struct State;

@@ -140,12 +140,14 @@ private:
     }
 
     void InitializeHead() {
+        bool armed = false;
         if constexpr (DESKBOT_SERVO_AXIS_MAPPING_VERIFIED) {
-            if (!servos_.Arm(DeskbotServoController::HardwareMapping::kConfirmed)) {
+            armed = servos_.Arm(DeskbotServoController::HardwareMapping::kConfirmed);
+            if (!armed) {
                 ESP_LOGE(kTag, "Head controller could not arm; PWM remains inhibited");
             }
         }
-        servos_.RegisterVoiceTools(McpServer::GetInstance());
+        servos_.RegisterVoiceTools(McpServer::GetInstance(), armed);
     }
 
     void InitializeThermal() {

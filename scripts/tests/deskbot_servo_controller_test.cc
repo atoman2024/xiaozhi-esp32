@@ -485,7 +485,18 @@ void IdleSetting() {
 void Voice() {
     {
         Controller head(kPins);
-        head.RegisterVoiceTools(McpServer::GetInstance());
+        head.RegisterVoiceTools(McpServer::GetInstance(), false);
+        assert(voice.size() == 2 && voice.contains("self.head.stop") &&
+               voice.contains("self.head.get_status"));
+        auto& stop = voice.at("self.head.stop");
+        assert(stop.properties.begin() == stop.properties.end());
+        assert(stop.call(PropertyList({Property("recenter", kPropertyTypeBoolean, true)})));
+        assert(!head.GetStatus().armed && duty[0] == 0 && duty[1] == 0);
+    }
+    voice.clear();
+    {
+        Controller head(kPins);
+        head.RegisterVoiceTools(McpServer::GetInstance(), true);
         assert(voice.size() == 4 && voice.contains("self.head.set_angle") &&
                voice.contains("self.head.play_action") && voice.contains("self.head.stop") &&
                voice.contains("self.head.get_status"));

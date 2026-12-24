@@ -109,6 +109,7 @@ class StartupAssetsTests(unittest.TestCase):
                 Display* GetDisplay() { return &display_; }
                 int GetAudioCodec() { return 0; }
                 void SetPowerSaveLevel(PowerSaveLevel) {}
+                void OnRemoteControlClosed() {}
                 void SetNetworkEventCallback(decltype(callback_) callback) {
                     callback_ = callback;
                 }

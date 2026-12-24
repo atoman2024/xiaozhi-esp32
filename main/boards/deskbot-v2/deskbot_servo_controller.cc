@@ -696,50 +696,55 @@ bool DeskbotServoController::SetIdleRelaxMs(int milliseconds) {
     return state_->SetIdleRelaxMs(milliseconds);
 }
 
-void DeskbotServoController::RegisterVoiceTools(McpServer& server) {
+void DeskbotServoController::RegisterVoiceTools(McpServer& server, bool advertise_motion) {
     const std::weak_ptr<State> weak_state = state_;
-    const Property duration("duration_ms", kPropertyTypeInteger, 0, 0, kMaxDurationMs);
-    std::string actions;
-    for (const auto& preset : kPresets) {
-        if (!actions.empty()) {
-            actions += ", ";
+    if (advertise_motion) {
+        const Property duration("duration_ms", kPropertyTypeInteger, 0, 0, kMaxDurationMs);
+        std::string actions;
+        for (const auto& preset : kPresets) {
+            if (!actions.empty()) {
+                actions += ", ";
+            }
+            actions += preset.name;
         }
-        actions += preset.name;
+        server.AddTool(
+            "self.head.play_action",
+            "Queue a bounded head gesture, replacing previous motion. Success means accepted, not "
+            "finished. Optional duration_ms requests a slower gesture. Action names: " +
+                actions,
+            PropertyList({Property("action", kPropertyTypeString).SetMaxLength(32), duration}),
+            [weak_state](const PropertyList& args) -> ToolResult {
+                auto state = weak_state.lock();
+                return MotionReply(state ? state->PlayAction(args["action"].value<std::string>(),
+                                                             args["duration_ms"].value<int>())
+                                         : Result::kDisarmed);
+            });
+        server.AddTool(
+            "self.head.set_angle",
+            "Queue logical pan (x) and tilt (y) in degrees; center is (90, 90). Replaces previous "
+            "motion. Lower x is left, lower y is up. Success means accepted, not finished.",
+            PropertyList({Property("x", kPropertyTypeInteger, kMinX, kMaxX),
+                          Property("y", kPropertyTypeInteger, kMinY, kMaxY), duration}),
+            [weak_state](const PropertyList& args) -> ToolResult {
+                auto state = weak_state.lock();
+                return MotionReply(state ? state->SetAngle(args["x"].value<int>(),
+                                                           args["y"].value<int>(),
+                                                           args["duration_ms"].value<int>())
+                                         : Result::kDisarmed);
+            });
     }
     server.AddTool(
-        "self.head.play_action",
-        "Queue a bounded head gesture, replacing previous motion. Success means accepted, not "
-        "finished. Optional duration_ms requests a slower gesture. Action names: " +
-            actions,
-        PropertyList({Property("action", kPropertyTypeString).SetMaxLength(32), duration}),
-        [weak_state](const PropertyList& args) -> ToolResult {
-            auto state = weak_state.lock();
-            return MotionReply(state ? state->PlayAction(args["action"].value<std::string>(),
-                                                         args["duration_ms"].value<int>())
-                                     : Result::kDisarmed);
-        });
-    server.AddTool(
-        "self.head.set_angle",
-        "Queue logical pan (x) and tilt (y) in degrees; center is (90, 90). Replaces previous "
-        "motion. Lower x is left, lower y is up. Success means accepted, not finished.",
-        PropertyList({Property("x", kPropertyTypeInteger, kMinX, kMaxX),
-                      Property("y", kPropertyTypeInteger, kMinY, kMaxY), duration}),
-        [weak_state](const PropertyList& args) -> ToolResult {
+        "self.head.stop",
+        advertise_motion
+            ? "Cancel head motion and release PWM now. Recenter requests a new bounded movement."
+            : "Keep the head stopped. Motion is unavailable because the head is not armed.",
+        advertise_motion ? PropertyList({Property("recenter", kPropertyTypeBoolean, false)})
+                         : PropertyList(),
+        [weak_state, advertise_motion](const PropertyList& args) -> ToolResult {
             auto state = weak_state.lock();
             return MotionReply(state
-                                   ? state->SetAngle(args["x"].value<int>(), args["y"].value<int>(),
-                                                     args["duration_ms"].value<int>())
+                                   ? state->Stop(advertise_motion && args["recenter"].value<bool>())
                                    : Result::kDisarmed);
-        });
-    server.AddTool(
-        "self.head.stop",
-        "Cancel all head motion and release PWM now. Only request recenter when a new movement "
-        "is wanted; any safety inhibit still applies.",
-        PropertyList({Property("recenter", kPropertyTypeBoolean, false)}),
-        [weak_state](const PropertyList& args) -> ToolResult {
-            auto state = weak_state.lock();
-            return MotionReply(state ? state->Stop(args["recenter"].value<bool>())
-                                     : Result::kDisarmed);
         });
     server.AddTool(
         "self.head.get_status",
