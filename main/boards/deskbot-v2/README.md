@@ -53,7 +53,7 @@ python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
 
 核实后，在本地 `config.h` 写入实测 `SERVO_X_GPIO`、`SERVO_Y_GPIO`，让 `deskbot_servo_controller.h` 的角度限位及 `deskbot_servo_controller.cc` 的方向、脉宽校准与该批次一致，再将 `DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 改为 `true`，仅构建并刷写该批次。这个开关不开放给小智 MCP、配网页或线上构建；默认发布镜像只公开云台停止和只读状态，不公开运动工具。即使启用，启动时也不自动回中。
 
-两个变体共用同一组小智设备工具：`self.head.set_angle` 和 `self.head.play_action` 的成功表示已接单，不代表已到位；`self.head.get_status` 报告指令角度与状态，不提供姿态反馈。`self.head.stop` 默认取消当前和排队动作并停止两路 PWM；重新联网不会重放取消的动作。`self.head.play_action` 使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，不复制原厂动作时间线：
+两个变体的云台行为相同。`self.head.get_status` 报告指令角度与状态，不提供姿态反馈；`self.head.stop` 默认取消当前和排队动作并停止两路 PWM，重新联网不会重放取消的动作。解锁后，`self.head.set_angle` 和 `self.head.play_action` 的成功仅表示已接单，不代表已到位。`self.head.play_action` 使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，不复制原厂动作时间线：
 
 - `center`、`look_left`、`look_right`、`look_up`、`look_down`
 - `look_upper_left`、`look_upper_right`、`look_lower_left`、`look_lower_right`
