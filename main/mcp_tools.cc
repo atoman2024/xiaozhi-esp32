@@ -301,38 +301,37 @@ void McpServer::AddCommonTools() {
         if (background) {
             question.SetMaxLength(1024);
         }
-        auto tool =
-            std::make_unique<McpTool>(
-                "self.camera.take_photo",
-                "Always remember you have a camera. If the user asks you to see something, use "
-                "this tool to take a photo and then explain it.\n"
-                "Args:\n"
-                "  `question`: The question that you want to ask about the photo.\n"
-                "Return:\n"
-                "  A JSON object that provides the photo information.",
-                PropertyList({question}),
-                [](const PropertyList& properties, const McpRequestContext& context) -> ToolResult {
-                    auto camera = Board::GetInstance().GetCamera();
-                    if (camera == nullptr) {
-                        return std::unexpected("Camera unavailable");
-                    }
-                    // Legacy cameras still share state with main-task callers.
-                    std::optional<TaskPriorityReset> priority_reset;
-                    if (!camera->UseMcpVisionWorker()) {
-                        priority_reset.emplace(1);
-                    }
-                    if (!camera->Capture()) {
-                        return std::unexpected("Failed to capture photo");
-                    }
-                    auto question = properties["question"].value<std::string>();
-                    auto result = context.vision ? camera->Explain(question, context.vision->url,
-                                                                   context.vision->token)
-                                                 : camera->Explain(question);
-                    if (!result) {
-                        return std::unexpected(std::move(result.error()));
-                    }
-                    return std::move(*result);
-                });
+        auto tool = std::make_unique<McpTool>(
+            "self.camera.take_photo",
+            "Always remember you have a camera. If the user asks you to see something, use "
+            "this tool to take a photo and then explain it.\n"
+            "Args:\n"
+            "  `question`: The question that you want to ask about the photo.\n"
+            "Return:\n"
+            "  A JSON object that provides the photo information.",
+            PropertyList({question}),
+            [](const PropertyList& properties, const McpRequestContext& context) -> ToolResult {
+                auto camera = Board::GetInstance().GetCamera();
+                if (camera == nullptr) {
+                    return std::unexpected("Camera unavailable");
+                }
+                // Legacy cameras still share state with main-task callers.
+                std::optional<TaskPriorityReset> priority_reset;
+                if (!camera->UseMcpVisionWorker()) {
+                    priority_reset.emplace(1);
+                }
+                if (!camera->Capture()) {
+                    return std::unexpected("Failed to capture photo");
+                }
+                auto question = properties["question"].value<std::string>();
+                auto result = context.vision ? camera->Explain(question, context.vision->url,
+                                                               context.vision->token)
+                                             : camera->Explain(question);
+                if (!result) {
+                    return std::unexpected(std::move(result.error()));
+                }
+                return std::move(*result);
+            });
         tool->set_background(background);
         AddTool(std::move(tool));
     }
