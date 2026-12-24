@@ -124,6 +124,8 @@ class ProtocolCapabilitiesTest(unittest.TestCase):
             };
             int main() {
                 TestTransport transport;
+                int closed_routes = 0;
+                transport.OnMcpRouteClosed([&]() { ++closed_routes; });
                 auto empty = cJSON_Parse(R"({"type":"mcp"})");
                 auto explicit_id = cJSON_Parse(R"({"type":"mcp","session_id":"id\"one"})");
                 assert(!transport.GetMcpReplyRoute(empty));
@@ -143,6 +145,7 @@ class ProtocolCapabilitiesTest(unittest.TestCase):
                 cJSON_Delete(reply);
                 transport.sent.clear();
                 assert(transport.EndMcpSession("id\"one"));
+                assert(closed_routes == 1);
                 transport.SetMcpSession("id\"one");
                 assert(!first->IsCurrent());
                 transport.SendMcpReply(*first, "{}");
@@ -152,6 +155,7 @@ class ProtocolCapabilitiesTest(unittest.TestCase):
                 auto second = transport.GetMcpReplyRoute(explicit_id);
                 transport.SetMcpConnected(false);
                 transport.SetMcpConnected(true);
+                assert(closed_routes == 2);
                 assert(!second->IsCurrent() && !warmup->IsCurrent());
                 cJSON_Delete(explicit_id);
                 cJSON_Delete(empty);

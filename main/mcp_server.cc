@@ -486,10 +486,6 @@ void McpServer::DoToolCall(McpRequestContext context, std::shared_ptr<McpTool> t
                 validation = argument.set_value<double>(value->valuedouble);
                 found = true;
             } else if (argument.type() == kPropertyTypeString && cJSON_IsString(value)) {
-                if (tool->background() && strlen(value->valuestring) > 1024) {
-                    ReplyError(context, -32602, "Vision question is too long", response_sender);
-                    return;
-                }
                 validation = argument.set_value<std::string>(value->valuestring);
                 found = true;
             } else if (value != nullptr) {

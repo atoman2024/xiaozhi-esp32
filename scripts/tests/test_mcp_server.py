@@ -242,6 +242,7 @@ class McpServerTest(unittest.TestCase):
                 };
                 class Board {
                 public:
+                    bool camera_present = true;
                     static Board& GetInstance() { static Board board; return board; }
                     std::string GetDeviceStatusJson() { std::abort(); }
                     std::string GetSystemInfoJson() { std::abort(); }
@@ -253,7 +254,7 @@ class McpServerTest(unittest.TestCase):
                     }
                     HostCamera* GetCamera() {
                         static HostCamera camera;
-                        return &camera;
+                        return camera_present ? &camera : nullptr;
                     }
                 };
             ''',
@@ -303,7 +304,10 @@ class McpServerTest(unittest.TestCase):
                         [](const PropertyList&) -> ToolResult {
                             return Board::GetInstance().GetCamera()->captures;
                         });
-                    if (mode == "emote-vision") {
+                    if (mode == "emote-no-camera") {
+                        Board::GetInstance().camera_present = false;
+                        server.AddCommonTools();
+                    } else if (mode == "emote-vision") {
                         Board::GetInstance().GetCamera()->background = true;
                         server.AddCommonTools();
                         server.AddTool("self.head.stop", "Stop the head", PropertyList(),
@@ -688,6 +692,15 @@ class McpServerTest(unittest.TestCase):
         self.assertTrue(busy["result"]["isError"])
         self.assertEqual(result["id"], "vision")
         self.assertEqual(result["result"]["content"][0]["text"], "https://vision.example/||look")
+
+    def test_emote_without_camera_keeps_non_camera_tools(self):
+        discover, tools = self.responses([
+            self.modern("discover", "server/discover"), self.modern("tools"),
+        ], mode="emote-no-camera")
+        self.assertNotIn("extensions", discover["result"]["capabilities"])
+        names = [tool["name"] for tool in tools["result"]["tools"]]
+        self.assertNotIn("self.camera.take_photo", names)
+        self.assertIn("self.audio_speaker.set_volume", names)
 
     def test_emote_worker_drops_old_reply_and_frees_slot(self):
         vision = {"url": "https://vision.example/"}

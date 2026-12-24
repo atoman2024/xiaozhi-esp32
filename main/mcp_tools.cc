@@ -296,6 +296,11 @@ void McpServer::AddCommonTools() {
 
     auto camera = board.GetCamera();
     if (camera) {
+        const bool background = camera->UseMcpVisionWorker();
+        Property question("question", kPropertyTypeString);
+        if (background) {
+            question.SetMaxLength(1024);
+        }
         auto tool =
             std::make_unique<McpTool>(
                 "self.camera.take_photo",
@@ -305,15 +310,17 @@ void McpServer::AddCommonTools() {
                 "  `question`: The question that you want to ask about the photo.\n"
                 "Return:\n"
                 "  A JSON object that provides the photo information.",
-                PropertyList({Property("question", kPropertyTypeString)}),
+                PropertyList({question}),
                 [](const PropertyList& properties, const McpRequestContext& context) -> ToolResult {
                     auto camera = Board::GetInstance().GetCamera();
                     if (camera == nullptr) {
                         return std::unexpected("Camera unavailable");
                     }
-                    // Legacy cameras share their state with main-task callers.
-                    TaskPriorityReset priority_reset(1);
-
+                    // Legacy cameras still share state with main-task callers.
+                    std::optional<TaskPriorityReset> priority_reset;
+                    if (!camera->UseMcpVisionWorker()) {
+                        priority_reset.emplace(1);
+                    }
                     if (!camera->Capture()) {
                         return std::unexpected("Failed to capture photo");
                     }
@@ -326,7 +333,7 @@ void McpServer::AddCommonTools() {
                     }
                     return std::move(*result);
                 });
-        tool->set_background(camera->UseMcpVisionWorker());
+        tool->set_background(background);
         AddTool(std::move(tool));
     }
 

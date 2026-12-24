@@ -126,7 +126,7 @@ void Application::Initialize() {
     mcp_server.LogToolInventory();
 
     // Set network event callback for UI updates and network state handling
-    board.SetNetworkEventCallback([this](NetworkEvent event, const std::string& data) {
+    board.SetNetworkEventCallback([this, &board](NetworkEvent event, const std::string& data) {
         auto display = Board::GetInstance().GetDisplay();
 
         switch (event) {
@@ -155,6 +155,7 @@ void Application::Initialize() {
                 break;
             }
             case NetworkEvent::Disconnected:
+                board.OnRemoteControlClosed();
                 xEventGroupSetBits(event_group_, MAIN_EVENT_NETWORK_DISCONNECTED);
                 break;
             case NetworkEvent::WifiConfigModeEnter:
@@ -584,6 +585,7 @@ void Application::InitializeProtocol() {
     }
 
     protocol_->OnConnected([this]() { DismissAlert(); });
+    protocol_->OnMcpRouteClosed([&board]() { board.OnRemoteControlClosed(); });
 
     protocol_->OnNetworkError([this](const std::string& message) {
         last_error_message_ = message;

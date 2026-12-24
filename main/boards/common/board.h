@@ -82,6 +82,9 @@ public:
     virtual NetworkInterface* GetNetwork() = 0;
     virtual void StartNetwork() = 0;
     virtual void SetNetworkEventCallback(NetworkEventCallback callback) { (void)callback; }
+    // Called in task context when the network or a remote-control route closes.
+    // Boards may cancel work admitted on that route without replaying it on reconnect.
+    virtual void OnRemoteControlClosed() {}
     virtual const char* GetNetworkStateIcon() = 0;
     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging);
     virtual std::string GetSystemInfoJson();

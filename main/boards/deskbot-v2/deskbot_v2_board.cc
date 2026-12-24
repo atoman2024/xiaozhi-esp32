@@ -12,8 +12,10 @@
 #include "button.h"
 #include "config.h"
 #include "deskbot_audio_codec.h"
+#include "deskbot_servo_controller.h"
 #include "deskbot_thermal_guard.h"
 #include "esp32_camera.h"
+#include "mcp_server.h"
 #include "wifi_board.h"
 #if CONFIG_USE_EMOTE_MESSAGE_STYLE
 #include "emote_display.h"
@@ -36,6 +38,7 @@ private:
     std::unique_ptr<Esp32Camera> camera_;
     std::unique_ptr<Button> boot_button_;
     std::unique_ptr<DeskbotAudioCodec> audio_codec_;
+    DeskbotServoController servos_{{SERVO_X_GPIO, SERVO_Y_GPIO}};
 
     void InitializePanel() {
         spi_bus_config_t bus = {};
@@ -136,17 +139,48 @@ private:
             AUDIO_MIC_PDM_GPIO_CLK, AUDIO_MIC_PDM_GPIO_DATA);
     }
 
+    void InitializeHead() {
+        if constexpr (DESKBOT_SERVO_AXIS_MAPPING_VERIFIED) {
+            if (!servos_.Arm(DeskbotServoController::HardwareMapping::kConfirmed)) {
+                ESP_LOGE(kTag, "Head controller could not arm; PWM remains inhibited");
+            }
+        }
+        servos_.RegisterVoiceTools(McpServer::GetInstance());
+    }
+
+    void InitializeThermal() {
+        auto& guard = DeskbotThermalGuard::GetInstance();
+        guard.Start([this]() {
+            const auto mute_result = audio_codec_->MuteForThermalShutdown();
+            servos_.InhibitPwmForThermal();
+            if (mute_result != ESP_OK) {
+                ESP_LOGE(kTag, "PA output did not confirm shutoff: %s",
+                         esp_err_to_name(mute_result));
+            } else if (auto hold_result = gpio_hold_en(AUDIO_CODEC_PA_PIN); hold_result == ESP_OK) {
+                gpio_deep_sleep_hold_en();
+            } else {
+                ESP_LOGE(kTag, "Could not hold PA low in deep sleep: %s",
+                         esp_err_to_name(hold_result));
+            }
+        });
+        guard.RegisterMcpTool();
+    }
+
 public:
     DeskbotV2Board() {
         // Mute the active-high amplifier immediately, before reserving peripheral buffers.
         ESP_ERROR_CHECK(gpio_set_level(AUDIO_CODEC_PA_PIN, 0));
         ESP_ERROR_CHECK(gpio_set_direction(AUDIO_CODEC_PA_PIN, GPIO_MODE_OUTPUT));
+        gpio_deep_sleep_hold_dis();
+        ESP_ERROR_CHECK(gpio_hold_dis(AUDIO_CODEC_PA_PIN));
         InitializePanel();
         // Reserve camera DMA memory before either display renderer or the audio codec starts.
         InitializeCamera();
         InitializeDisplay();
         InitializeAudio();
+        InitializeHead();
         InitializeButtons();
+        InitializeThermal();
     }
 
     AudioCodec* GetAudioCodec() override { return audio_codec_.get(); }
@@ -154,6 +188,13 @@ public:
     Camera* GetCamera() override { return camera_.get(); }
     bool GetTemperature(float& celsius) override {
         return DeskbotThermalGuard::GetInstance().GetTemperature(celsius);
+    }
+    void OnRemoteControlClosed() override {
+        if constexpr (DESKBOT_SERVO_AXIS_MAPPING_VERIFIED) {
+            servos_.Stop();
+            // Also stop after any command that already passed its route check on the app task.
+            Application::GetInstance().Schedule([this]() { servos_.Stop(); });
+        }
     }
 };
 

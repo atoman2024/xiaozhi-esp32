@@ -47,11 +47,15 @@ python3 scripts/build.py deskbot-v2 --name deskbot-v2-emote --language zh-CN
 
 [指定上游的量产固件](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/hardware/firmware/deskbot_config.h#L61-L70)用 **X（水平）= GPIO16、Y（俯仰）= GPIO15**，而[原厂硬件探针](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/hardware/diagnostics/v2_hardware_probe/src/main.cpp#L7-L13)与[另一条 V2 固件线的接线说明](https://github.com/OpenDeskBot/brufik_in_one_v2/blob/bbfa017ffcb6237794697d527ca8b3d0bbbe2f9a/hardware/README_zh.md#L116-L127)标为 **X=GPIO15、Y=GPIO16**。原厂探针不驱动舵机，不能以其输出确认轴归属。
 
-`config.h` 保留量产固件的分配作为待核对的参考，`DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 默认关闭。未确认实物逐轴归属、方向和机械行程前，两路均不输出 PWM、不自动回中、不施加舵机力矩，也不允许无人看管的动作或语音触发。不要手动强推机构。已知原厂参考是 X 20–160°、Y 78–110°且反向；不能把这些逻辑限位用于轴归属未定的机器。
+`config.h` 保留量产固件的分配作为待核对的参考，`DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 默认关闭。未确认实物逐轴归属、方向及机械行程前，两路均不输出 PWM、不自动回中，语音移动请求会被拒绝。PWM 停止不等于切断舵机供电。已知原厂参考是 X 20–160°、Y 78–110°且反向；控制器再向内留 3°。
 
-确认接线且运动控制接入后，两个显示变体计划共享同一套原厂语义动作名，由小智设备端执行，不需要 PC 发动作序列。`self.head.play_action` 计划使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，而非 19 个独立工具，也不承诺复制原厂的动作时间线：
+只为已核实的实物批次制作本地镜像：在本地 `config.h` 写入实测 `SERVO_X_GPIO`、`SERVO_Y_GPIO`，核对控制器的反向和校准表与该批次一致，再将 `DESKBOT_SERVO_AXIS_MAPPING_VERIFIED` 改为 `true`，重新构建并刷写该批次。确认连接、方向、限位及供电前，不使用该本地镜像。这个开关不是小智 MCP、配网页或线上构建选项；默认发布镜像保持关闭。即使启用，启动时也不自动回中。
+
+两个变体共用同一组小智设备工具：`self.head.set_angle` 和 `self.head.play_action` 的成功表示已接单，不代表已到位；`self.head.get_status` 报告指令角度与状态，不提供姿态反馈。`self.head.stop` 默认取消当前和排队动作并停止两路 PWM；重新联网不会重放取消的动作。`self.head.play_action` 使用以下 19 个 [原厂预设名](https://github.com/ai-maker-lab/OpenDeskBotV2/blob/1cf5050ee63b1fe4cae6b7815e565a0955f15bd6/service/data/global/servo.json)，不复制原厂动作时间线：
 
 - `center`、`look_left`、`look_right`、`look_up`、`look_down`
 - `look_upper_left`、`look_upper_right`、`look_lower_left`、`look_lower_right`
 - `nod_head`、`nod_head_fast`、`nod_head_slow`、`shake_head`、`shake_head_fast`、`shake_head_slow`
 - `clockwise`、`counterclockwise`、`dj`、`go_play`
+
+`self.deskbot.get_thermal` 只读片上温度和保护状态，不代表环境或舵机温度。默认连续 30 秒达到 70 °C 后，先锁存功放静音，再禁止两路舵机 PWM，进入 10 分钟定时深睡。温度阈值与舵机空闲设置不开放给云端语音工具。

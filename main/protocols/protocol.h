@@ -58,6 +58,7 @@ public:
 
     std::optional<McpReplyRoute> GetMcpReplyRoute(const cJSON* message) const;
     void SendMcpReply(const McpReplyRoute& route, const std::string& payload);
+    void OnMcpRouteClosed(std::function<void()> callback);
 
     // Shared device capability source for transport hello and OTA protocol.features.
     static void AddClientCapabilities(cJSON* root, bool include_text_font = true);
@@ -113,6 +114,7 @@ protected:
 
 private:
     mutable std::mutex mcp_route_mutex_;
+    std::function<void()> on_mcp_route_closed_;
     std::shared_ptr<const bool> mcp_connection_;
     std::shared_ptr<const bool> mcp_session_;
     std::string mcp_session_id_;

@@ -116,11 +116,22 @@ void Protocol::SendMcpMessage(const std::string& payload) {
     SendText(message);
 }
 
+void Protocol::OnMcpRouteClosed(std::function<void()> callback) {
+    on_mcp_route_closed_ = std::move(callback);
+}
+
 void Protocol::SetMcpConnected(bool connected) {
-    std::lock_guard lock(mcp_route_mutex_);
-    mcp_connection_ = connected ? std::make_shared<const bool>(true) : nullptr;
-    mcp_session_.reset();
-    mcp_session_id_.clear();
+    bool replaced;
+    {
+        std::lock_guard lock(mcp_route_mutex_);
+        replaced = !!mcp_connection_;
+        mcp_connection_ = connected ? std::make_shared<const bool>(true) : nullptr;
+        mcp_session_.reset();
+        mcp_session_id_.clear();
+    }
+    if (replaced && on_mcp_route_closed_) {
+        on_mcp_route_closed_();
+    }
 }
 
 void Protocol::SetMcpSession(std::string session_id) {
@@ -132,12 +143,19 @@ void Protocol::SetMcpSession(std::string session_id) {
 }
 
 bool Protocol::EndMcpSession(const char* expected) {
-    std::lock_guard lock(mcp_route_mutex_);
-    if (expected && (!mcp_session_ || mcp_session_id_ != expected)) {
-        return false;
+    bool ended;
+    {
+        std::lock_guard lock(mcp_route_mutex_);
+        if (expected && (!mcp_session_ || mcp_session_id_ != expected)) {
+            return false;
+        }
+        ended = !!mcp_session_;
+        mcp_session_.reset();
+        mcp_session_id_.clear();
     }
-    mcp_session_.reset();
-    mcp_session_id_.clear();
+    if (ended && on_mcp_route_closed_) {
+        on_mcp_route_closed_();
+    }
     return true;
 }
 

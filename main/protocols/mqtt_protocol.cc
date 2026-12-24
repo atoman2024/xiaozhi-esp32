@@ -44,6 +44,7 @@ MqttProtocol::~MqttProtocol() {
 
     // Mark as dead first to prevent any pending scheduled tasks from executing
     *alive_ = false;
+    SetMcpConnected(false);
 
     if (reconnect_timer_ != nullptr) {
         esp_timer_stop(reconnect_timer_);
