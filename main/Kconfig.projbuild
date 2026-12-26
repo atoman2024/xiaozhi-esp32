@@ -1087,6 +1087,14 @@ config CUSTOM_WAKE_WORD_THRESHOLD
     help
         Custom Wake Word Threshold, range 1-99, the smaller the more sensitive, default 20
 
+config CUSTOM_WAKE_WORD_DURATION
+    int "Custom Wake Word Detection Window (ms)"
+    default 3000
+    range 1000 10000
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Sliding detection timeout in milliseconds for MultiNet custom wake word.
+
 config SEND_WAKE_WORD_DATA
     bool "Send Wake Word Data"
     default y
@@ -1140,6 +1148,30 @@ config USE_AUDIO_DEBUGGER
     default n
     help
         Enable audio debugger, send audio data through UDP to the host machine
+
+config USE_USB_HOST_BRIDGE
+    bool "Enable USB Host Bridge"
+    default n
+    depends on SOC_USB_SERIAL_JTAG_SUPPORTED
+    help
+        Enable bidirectional USB Serial/JTAG host bridge for cloud voice forwarding,
+        host time sync, device control, and optional reverse MCP actions.
+
+config USB_HOST_BRIDGE_PREFER_OVER_WIFI
+    bool "Prefer USB Host Bridge over Wi-Fi when connected to a PC"
+    default n
+    depends on USE_USB_HOST_BRIDGE
+    help
+        When powered by a PC USB host at boot, probe for an active host bridge for
+        a short window before starting Wi-Fi so the radio can stay off to save power.
+        Automatically falls back to Wi-Fi if no host bridge responds.
+
+config USB_HOST_BRIDGE_AGENT_HUD
+    bool "Enable USB Host Bridge Agent HUD"
+    default n
+    depends on USE_USB_HOST_BRIDGE && USE_EMOTE_MESSAGE_STYLE
+    help
+        Display host-pushed agent status, usage, and task progress cards on EmoteDisplay.
 
 menu "WiFi Configuration Method"
     help

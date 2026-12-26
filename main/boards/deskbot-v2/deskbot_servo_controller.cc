@@ -32,8 +32,8 @@ constexpr int kTickMs = 20;
 constexpr int64_t kTickUs = kTickMs * 1000;
 constexpr int64_t kReverseUs = 3 * kTickUs;
 constexpr int kRampFrames = 5;
-constexpr int kHeatTrip = 600;
-constexpr int kHeatResume = 300;
+constexpr int kHeatTrip = 1000;
+constexpr int kHeatResume = 500;
 constexpr auto kSpeedMode = LEDC_LOW_SPEED_MODE;
 constexpr auto kTimer = LEDC_TIMER_3;
 constexpr ledc_channel_t kChannels[] = {LEDC_CHANNEL_6, LEDC_CHANNEL_7};
@@ -97,39 +97,39 @@ struct Preset {
     int duration_ms;
 };
 
-constexpr auto kNod = std::array{Tilt(100), Tilt(84), Tilt(100), Tilt(90), Step{}, Step{}};
-constexpr auto kShake = std::array{Pan(112), Pan(68), Pan(112), Pan(90), Step{}, Step{}};
+constexpr auto kNod = std::array{Tilt(102), Tilt(82), Tilt(102), Tilt(92), Step{}, Step{}};
+constexpr auto kShake = std::array{Pan(140), Pan(40), Pan(140), Pan(90), Step{}, Step{}};
 constexpr Preset kPresets[] = {
     {"center", {Center()}, 1, 0},
-    {"look_left", {Pan(58)}, 1, 0},
-    {"look_right", {Pan(122)}, 1, 0},
-    {"look_up", {Tilt(83)}, 1, 0},
-    {"look_down", {Tilt(105)}, 1, 0},
-    {"look_upper_left", {Absolute(61, 83)}, 1, 0},
-    {"look_upper_right", {Absolute(119, 83)}, 1, 0},
-    {"look_lower_left", {Absolute(61, 104)}, 1, 0},
-    {"look_lower_right", {Absolute(119, 104)}, 1, 0},
-    {"nod_head", kNod, 4, 1050},
-    {"nod_head_fast", kNod, 4, 0},
-    {"nod_head_slow", kNod, 4, 1750},
-    {"shake_head", kShake, 4, 2200},
-    {"shake_head_fast", kShake, 4, 0},
-    {"shake_head_slow", kShake, 4, 3300},
+    {"look_left", {Pan(30)}, 1, 0},
+    {"look_right", {Pan(150)}, 1, 0},
+    {"look_up", {Tilt(78)}, 1, 0},
+    {"look_down", {Tilt(109)}, 1, 0},
+    {"look_upper_left", {Absolute(34, 79)}, 1, 0},
+    {"look_upper_right", {Absolute(146, 79)}, 1, 0},
+    {"look_lower_left", {Absolute(34, 108)}, 1, 0},
+    {"look_lower_right", {Absolute(146, 108)}, 1, 0},
+    {"nod_head", kNod, 4, 2400},
+    {"nod_head_fast", kNod, 4, 1800},
+    {"nod_head_slow", kNod, 4, 3200},
+    {"shake_head", kShake, 4, 2600},
+    {"shake_head_fast", kShake, 4, 1800},
+    {"shake_head_slow", kShake, 4, 3400},
     {"clockwise",
-     {Absolute(90, 83), Absolute(105, 90), Absolute(90, 101), Absolute(75, 90), Absolute(90, 83),
+     {Absolute(90, 80), Absolute(130, 92), Absolute(90, 108), Absolute(50, 92), Absolute(90, 80),
       Center()},
      6,
-     1250},
+     2400},
     {"counterclockwise",
-     {Absolute(90, 83), Absolute(75, 90), Absolute(90, 101), Absolute(105, 90), Absolute(90, 83),
+     {Absolute(90, 80), Absolute(50, 92), Absolute(90, 108), Absolute(130, 92), Absolute(90, 80),
       Center()},
      6,
-     1250},
+     2400},
     {"dj",
-     {Absolute(78, 99), Absolute(102, 84), Absolute(105, 97), Absolute(82, 88), Center()},
+     {Absolute(50, 107), Absolute(130, 80), Absolute(130, 106), Absolute(52, 82), Center()},
      5,
-     1250},
-    {"go_play", {Absolute(105, 88), Absolute(79, 95), Absolute(99, 86), Center()}, 4, 950},
+     2200},
+    {"go_play", {Absolute(128, 82), Absolute(52, 106), Absolute(120, 81), Center()}, 4, 1800},
 };
 
 bool ValidDuration(int ms) { return ms >= 0 && ms <= Controller::kMaxDurationMs; }
@@ -229,6 +229,7 @@ struct DeskbotServoController::State {
     bool cooling = false;
     uint32_t cooldown_count = 0;
     int idle_relax_ms = ReadIdleRelaxMs();
+    bool tilt_locked = false;
 
     explicit State(AxisPins mapping) : pins{mapping.x, mapping.y} {}
 
@@ -463,6 +464,24 @@ struct DeskbotServoController::State {
         Cancel();
     }
 
+    void SetTiltLocked(bool locked) {
+        std::lock_guard lock(mutex);
+        tilt_locked = locked;
+        if (locked) {
+            if (active && active->drive[1] && !active->drive[0]) {
+                active.reset();
+            }
+            if (axes[1].pwm_enabled) {
+                Disable(1);
+            }
+        }
+    }
+
+    bool IsTiltLocked() const {
+        std::lock_guard lock(mutex);
+        return tilt_locked;
+    }
+
     void StartNext(int64_t now) {
         while (queued != 0) {
             const auto step = queue.front();
@@ -474,31 +493,58 @@ struct DeskbotServoController::State {
                 Cancel();
                 return;
             }
-            const std::array drive{
-                target[0] != origin[0] ||
-                    (!axes[0].has_commanded && step.x.mode != AxisMode::kHold),
-                target[1] != origin[1] ||
-                    (!axes[1].has_commanded && step.y.mode != AxisMode::kHold),
+            const int raw_dx = std::abs(target[0] - origin[0]);
+            const int raw_dy = std::abs(target[1] - origin[1]);
+            std::array drive{
+                raw_dx >= kScale || (!axes[0].has_commanded && step.x.mode != AxisMode::kHold),
+                raw_dy >= kScale || (!axes[1].has_commanded && step.y.mode != AxisMode::kHold),
             };
+            if (tilt_locked) {
+                drive[1] = false;
+                target[1] = origin[1];
+            }
             if (!drive[0] && !drive[1]) {
                 continue;
             }
-            const int dx = std::abs(target[0] - origin[0]);
-            const int dy = std::abs(target[1] - origin[1]);
-            const int distance = std::max(dx, dy);
-            // Throttle whenever both axes move and either moves more than 30 degrees.
-            const int speed = (dx && dy && distance > 30 * kScale ? 1 : 2) * kScale;
+            // Never energize both servos at the same instant: split dual-axis steps into
+            // X then Y so startup inrush stays within a 500 mA USB host port budget.
+            int step_duration_ms = step.duration_ms;
+            if (drive[0] && drive[1]) {
+                const int y_dur = step_duration_ms > 0 ? step_duration_ms / 2 : 0;
+                step_duration_ms = step_duration_ms > 0 ? (step_duration_ms - y_dur) : 0;
+                if (queued < kQueueCapacity) {
+                    std::move_backward(queue.begin(), queue.begin() + queued,
+                                       queue.begin() + queued + 1);
+                    queue[0] = Step{{}, step.y, y_dur};
+                    ++queued;
+                }
+                target[1] = origin[1];
+                drive[1] = false;
+            }
+            const size_t active_axis = drive[0] ? 0 : 1;
+            const size_t other_axis = 1 - active_axis;
+            int64_t reverse_until = now;
+            if (axes[other_axis].pwm_enabled) {
+                if (!Disable(other_axis)) {
+                    Fault();
+                    return;
+                }
+                reverse_until = std::max(reverse_until, now + kTickUs);
+            }
+            const int distance = std::abs(target[active_axis] - origin[active_axis]);
+            // X spans 1000..2000 us (5.56 us/deg); Y spans 500..2500 us (11.11 us/deg) and carries
+            // head weight against gravity, so cap Y to 1 deg/tick to match physical speed.
+            const int speed = (active_axis == 1 ? 1 : 2) * kScale;
             const int frames = distance == 0
                                    ? 0
                                    : std::max({2 * kRampFrames - 1,
                                                (distance + speed - 1) / speed + kRampFrames - 1,
-                                               (step.duration_ms + kTickMs - 1) / kTickMs});
-            int64_t reverse_until = now;
-            for (size_t i = 0; i < axes.size(); ++i) {
-                const int direction = (target[i] > origin[i]) - (target[i] < origin[i]);
-                if (direction != 0 && direction == -axes[i].direction) {
-                    reverse_until = std::max(reverse_until, axes[i].last_move_us + kReverseUs);
-                }
+                                               (step_duration_ms + kTickMs - 1) / kTickMs});
+            const int direction = (target[active_axis] > origin[active_axis]) -
+                                  (target[active_axis] < origin[active_axis]);
+            if (direction != 0 && direction == -axes[active_axis].direction) {
+                const int64_t settle_us = active_axis == 1 ? (2 * kReverseUs) : kReverseUs;
+                reverse_until = std::max(reverse_until, axes[active_axis].last_move_us + settle_us);
             }
             active = Move{origin, target, drive, reverse_until, frames};
             return;
@@ -659,7 +705,8 @@ struct DeskbotServoController::State {
                               axis.pwm_enabled, axis.heat};
         };
         return {snapshot(axes[0]), snapshot(axes[1]),  armed,  thermal_inhibited, driver_fault,
-                cooling,           active.has_value(), queued, cooldown_count,    idle_relax_ms};
+                cooling,           active.has_value(), queued, cooldown_count,    idle_relax_ms,
+                tilt_locked};
     }
 };
 
@@ -697,6 +744,10 @@ DeskbotServoController::Status DeskbotServoController::GetStatus() const {
 bool DeskbotServoController::SetIdleRelaxMs(int milliseconds) {
     return state_->SetIdleRelaxMs(milliseconds);
 }
+
+void DeskbotServoController::SetTiltLocked(bool locked) { state_->SetTiltLocked(locked); }
+
+bool DeskbotServoController::IsTiltLocked() const { return state_->IsTiltLocked(); }
 
 void DeskbotServoController::RegisterVoiceTools(McpServer& server, bool advertise_motion) {
     const std::weak_ptr<State> weak_state = state_;

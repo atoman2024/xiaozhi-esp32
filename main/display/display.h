@@ -3,6 +3,9 @@
 
 #include "emoji_collection.h"
 #include "text_glyph.h"
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+#include "agent_status.h"
+#endif
 
 #ifndef CONFIG_USE_EMOTE_MESSAGE_STYLE
 #define HAVE_LVGL 1
@@ -81,6 +84,25 @@ public:
     }
     virtual void LoadAssets() {}
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image);
+    virtual bool SetPreviewRgb565(uint8_t* data, size_t size, int width, int height, int stride,
+                                  int duration_ms = 4000) {
+        (void)data;
+        (void)size;
+        (void)width;
+        (void)height;
+        (void)stride;
+        (void)duration_ms;
+        return false;
+    }
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+    virtual bool SetAgentStatus(const AgentStatus& status) {
+        (void)status;
+        return false;
+    }
+    virtual void ClearAgentStatus() {}
+    virtual void SetAgentHudVisible(bool visible) { (void)visible; }
+    virtual bool IsAgentHudVisible() const { return false; }
+#endif
     virtual bool SetTextFont(std::shared_ptr<LvglFont> text_font) {
         (void)text_font;
         return false;

@@ -70,6 +70,7 @@ void FreeJpeg(void* data) {
     std::free(data);
     jpeg_allocation = nullptr;
 }
+void heap_caps_free(void* data) { std::free(data); }
 int64_t esp_timer_get_time() { return 0; }
 size_t uxTaskGetStackHighWaterMark(void*) { return 1024; }
 struct Error { std::string ToString() const { return "test error"; } };
@@ -134,9 +135,14 @@ class Esp32Camera {
 public:
     Frame* current_fb_;
     struct Options { bool on_demand_jpeg = false; } options_;
+    std::mutex capture_mutex_;
     std::mutex explain_config_mutex_;
     uint8_t* encode_buf_ = nullptr;
     size_t encode_buf_size_ = 0;
+    uint8_t* captured_jpeg_ = nullptr;
+    size_t captured_jpeg_len_ = 0;
+    uint16_t captured_width_ = 0;
+    uint16_t captured_height_ = 0;
     std::string explain_url_ = "https://legacy.example/", explain_token_ = "legacy-token";
     std::expected<std::string, std::string> Explain(const std::string&);
     std::expected<std::string, std::string> Explain(
@@ -183,6 +189,18 @@ int main() {
     result = single_flight.Explain("look");
     assert(!result && result.error() == "Failed to read bounded vision response");
     assert(state.closes == 1 && returned_frames == 2 && single_flight.current_fb_ == nullptr);
+    Esp32Camera owned_camera{nullptr, {.on_demand_jpeg = true}};
+    owned_camera.captured_jpeg_ = static_cast<uint8_t*>(std::malloc(jpeg.size()));
+    assert(owned_camera.captured_jpeg_);
+    std::memcpy(owned_camera.captured_jpeg_, jpeg.data(), jpeg.size());
+    owned_camera.captured_jpeg_len_ = jpeg.size();
+    owned_camera.captured_width_ = 320;
+    owned_camera.captured_height_ = 240;
+    state = {};
+    state.answer = "owned response";
+    result = owned_camera.Explain("look");
+    assert(result && *result == state.answer && owned_camera.captured_jpeg_ == nullptr);
+    assert(state.body.find(jpeg) != std::string::npos);
 }
 '''.replace("// @METHODS@", methods)
         with tempfile.TemporaryDirectory() as directory:

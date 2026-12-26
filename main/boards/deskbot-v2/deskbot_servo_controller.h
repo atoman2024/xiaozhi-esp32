@@ -57,14 +57,15 @@ public:
         size_t queued_steps;
         uint32_t cooldown_count;
         int idle_relax_ms;
+        bool tilt_locked;
     };
 
-    static constexpr int kMinX = 23;
-    static constexpr int kMaxX = 157;
-    static constexpr int kMinY = 81;
-    static constexpr int kMaxY = 107;
+    static constexpr int kMinX = 15;
+    static constexpr int kMaxX = 165;
+    static constexpr int kMinY = 78;
+    static constexpr int kMaxY = 110;
     static constexpr int kMaxDurationMs = 5000;
-    static constexpr size_t kQueueCapacity = 16;
+    static constexpr size_t kQueueCapacity = 24;
     static constexpr int kDefaultIdleRelaxMs = 150;
     static constexpr int kMinIdleRelaxMs = 50;
     static constexpr int kMaxIdleRelaxMs = 500;
@@ -97,6 +98,8 @@ public:
     // Local maintenance only. Never register this as a cloud tool, even user-only.
     // Idle release cannot be disabled. Persists on success; returns false on NVS failure.
     bool SetIdleRelaxMs(int milliseconds);
+    void SetTiltLocked(bool locked);
+    bool IsTiltLocked() const;
     // Register once for the board-owned instance. An unarmed build exposes stop/status only.
     void RegisterVoiceTools(McpServer& server, bool advertise_motion);
 

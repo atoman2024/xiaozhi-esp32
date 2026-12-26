@@ -1,8 +1,10 @@
 #ifndef CAMERA_H
 #define CAMERA_H
 
+#include <cstdint>
 #include <expected>
 #include <string>
+#include <vector>
 
 class Camera {
 public:
@@ -12,6 +14,12 @@ public:
     // Opt in only when the board does not have other capture callers sharing camera state.
     virtual bool UseMcpVisionWorker() const { return false; }
     virtual bool Capture() = 0;
+    virtual bool CaptureJpeg(std::vector<uint8_t>& out, uint16_t& width, uint16_t& height) {
+        (void)out;
+        (void)width;
+        (void)height;
+        return false;
+    }
     virtual bool SetHMirror(bool enabled) = 0;
     virtual bool SetVFlip(bool enabled) = 0;
     virtual bool SetSwapBytes(bool enabled) { return false; }  // Optional, default no-op

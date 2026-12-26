@@ -253,7 +253,8 @@ void Arming() {
     assert(timer_configs == 1 && duty[0] == 0 && duty[1] == 0);
     assert(head.PlayAction("center") == Result::kAccepted);
     Advance();
-    assert(duty[0] == 1229 && duty[1] == 1229);
+    assert(duty[0] == 1229 && duty[1] == 0);
+    Finish(head);
     assert(head.GetStatus().x.has_commanded && head.GetStatus().y.has_commanded);
     assert(head.Stop() == Result::kAccepted && duty[0] == 0 && duty[1] == 0);
 }
@@ -279,7 +280,7 @@ void Fault() {
         assert(head.Arm(Mapping::kConfirmed));
         assert(head.SetAngle(105, 105) == Result::kAccepted);
         Advance();
-        assert(duty[0] != 0 && duty[1] != 0);
+        assert(duty[0] != 0 && duty[1] == 0);
         fail_write = fail_stop = true;
         Advance();
         assert(head.GetStatus().driver_fault && resets == 3);
@@ -321,27 +322,33 @@ void Batch() {
 void Motion() {
     Controller head(kPins);
     assert(head.Arm(Mapping::kConfirmed));
-    assert(head.SetAngle(22, 90) == Result::kInvalid);
-    assert(head.SetAngle(90, 108) == Result::kInvalid);
+    assert(head.SetAngle(Controller::kMinX - 1, 90) == Result::kInvalid);
+    assert(head.SetAngle(90, Controller::kMaxY + 1) == Result::kInvalid);
     assert(head.SetAngle(90, 90, 5001) == Result::kInvalid);
     assert(head.SetAngle(140, 107) == Result::kAccepted);
-    Advance();  // power up at the previous (nominal center) pulse
+    Advance();  // power up X first at the previous (nominal center) pulse
     assert(Pan(head) == 90 && Tilt(head) == 90);
-    const uint32_t center_duty = duty[1];
+    const uint32_t center_duty = duty[0];
     Advance();
-    assert(Pan(head) > 90 && Pan(head) < 90.3f && Tilt(head) > 90);
+    assert(Pan(head) > 90 && Pan(head) < 90.5f && Tilt(head) == 90 && duty[1] == 0);
     while (head.GetStatus().moving) {
         const float before = Pan(head);
         Advance();
-        assert(Pan(head) >= before && Pan(head) - before <= 1.001f);
+        assert(Pan(head) >= before && Pan(head) - before <= 2.001f);
     }
+    assert(Pan(head) == 140 && Tilt(head) == 90);
+    Advance(2);  // disable X, wait 1 tick, then prime Y
+    assert(duty[0] == 0 && duty[1] == center_duty);
+    Advance();
+    assert(Tilt(head) > 90);
+    Finish(head);
     assert(Pan(head) == 140 && Tilt(head) == 107 && duty[1] < center_duty);
     const auto at_lower_tilt_duty = duty[1];
 
-    // Both signs reverse. No wheel can pulse a new position before 60 ms from its last step.
+    // Switching back to X disables Y and waits 1 tick before energizing X.
     assert(head.SetAngle(103, 81, 1200) == Result::kAccepted);
     const auto previous_writes = writes;
-    Advance(2);
+    Advance();
     assert(writes == previous_writes);
     Advance();
     assert(writes != previous_writes);
@@ -351,7 +358,7 @@ void Motion() {
     assert(Pan(head) == 103 && Tilt(head) == 81 && duty[1] > center_duty);
     assert(duty[1] > at_lower_tilt_duty);
     Advance(7);
-    assert(head.GetStatus().x.pwm_enabled && head.GetStatus().y.pwm_enabled);
+    assert(!head.GetStatus().x.pwm_enabled && head.GetStatus().y.pwm_enabled);
     Advance();
     assert(duty[0] == 0 && duty[1] == 0);
     assert(head.GetStatus().x.has_commanded && Pan(head) == 103);
@@ -366,6 +373,14 @@ void Motion() {
         Advance();
         assert(Pan(head) - before <= 2.001f);
     }
+    // Reversing direction on the same axis waits 60 ms from its last step.
+    assert(head.PlayAction("look_left") == Result::kAccepted);
+    const auto rev_writes = writes;
+    Advance(2);
+    assert(writes == rev_writes);
+    Advance();
+    assert(writes != rev_writes);
+    Finish(head);
 }
 
 void Inhibit() {
@@ -373,7 +388,7 @@ void Inhibit() {
     assert(head.Arm(Mapping::kConfirmed));
     assert(head.SetAngle(100, 99) == Result::kAccepted);
     Advance(3);
-    assert(duty[0] != 0 && duty[1] != 0);
+    assert(duty[0] != 0 && duty[1] == 0);
     assert(head.Stop() == Result::kAccepted);
     assert(duty[0] == 0 && duty[1] == 0);
     assert(head.GetStatus().queued_steps == 0 && !head.GetStatus().moving);
@@ -387,7 +402,7 @@ void Inhibit() {
     assert(Pan(head) == 90 && Tilt(head) == 90);
     assert(head.SetAngle(120, 100) == Result::kAccepted);
     Advance(4);
-    assert(duty[0] != 0 && duty[1] != 0);
+    assert(duty[0] != 0 && duty[1] == 0);
     const Step queued{{Mode::kAbsolute, 110}, {Mode::kHold}, 0};
     assert(head.Submit(std::span(&queued, 1), false) == Result::kAccepted);
     head.InhibitPwmForThermal();
@@ -431,23 +446,30 @@ void InhibitRace() {
 void Heat() {
     Controller head(kPins);
     assert(head.Arm(Mapping::kConfirmed));
-    const std::array sweep{Step{{Mode::kAbsolute, 157}, {}, 0}, Step{{Mode::kAbsolute, 23}, {}, 0},
-                           Step{{Mode::kAbsolute, 157}, {}, 0}, Step{{Mode::kAbsolute, 23}, {}, 0}};
+    const std::array sweep{
+        Step{{Mode::kAbsolute, Controller::kMaxX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMinX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMaxX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMinX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMaxX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMinX}, {}, 0},
+        Step{{Mode::kAbsolute, Controller::kMaxX}, {}, 0},
+    };
     assert(head.Submit(sweep) == Result::kAccepted);
-    for (int i = 0; i < 500 && !head.GetStatus().cooling; ++i) {
+    for (int i = 0; i < 1200 && !head.GetStatus().cooling; ++i) {
         Advance();
     }
     const auto hot = head.GetStatus();
-    assert(hot.cooling && hot.cooldown_count == 1 && hot.x.heat_budget >= 600);
+    assert(hot.cooling && hot.cooldown_count == 1 && hot.x.heat_budget >= 1000);
     assert(hot.y.heat_budget == 0 && !hot.moving && hot.queued_steps == 0);
     assert(duty[0] == 0 && duty[1] == 0);
     assert(head.Stop(true) == Result::kCooling);
     assert(head.PlayAction("center") == Result::kCooling);
     const auto stopped = writes;
-    Advance(99);
+    Advance(165);
     assert(head.GetStatus().cooling);
     Advance(5);
-    assert(!head.GetStatus().cooling && head.GetStatus().x.heat_budget <= 300);
+    assert(!head.GetStatus().cooling && head.GetStatus().x.heat_budget <= 500);
     assert(stopped == writes);
     assert(head.PlayAction("center") == Result::kAccepted);
 }
@@ -459,7 +481,7 @@ void HeatDelayedWake() {
     Advance();
     const auto prior_writes = writes;
     assert(duty[0] != 0);
-    Advance(1, 12000000);  // Hardware PWM continues while the task does not run.
+    Advance(1, 20000000);  // Hardware PWM continues while the task does not run.
     assert(head.GetStatus().cooling && duty[0] == 0 && writes == prior_writes);
 }
 
@@ -501,8 +523,16 @@ void Voice() {
         assert(voice.size() == 4 && voice.contains("self.head.set_angle") &&
                voice.contains("self.head.play_action") && voice.contains("self.head.stop") &&
                voice.contains("self.head.get_status"));
-        assert(!voice.at("self.head.set_angle").properties["x"].Validate(20).empty());
-        assert(!voice.at("self.head.set_angle").properties["y"].Validate(110).empty());
+        assert(!voice.at("self.head.set_angle")
+                    .properties["x"]
+                    .Validate(Controller::kMinX - 1)
+                    .empty());
+        assert(!voice.at("self.head.set_angle")
+                    .properties["y"]
+                    .Validate(Controller::kMaxY + 1)
+                    .empty());
+        assert(voice.at("self.head.set_angle").properties["x"].Validate(Controller::kMinX).empty());
+        assert(voice.at("self.head.set_angle").properties["y"].Validate(Controller::kMaxY).empty());
         auto& get_status = voice.at("self.head.get_status");
         auto snapshot = get_status.call(get_status.properties);
         assert(snapshot);
@@ -575,7 +605,7 @@ void HeadProfile() {
     }
     assert(play.call(properties));
     Finish(head);
-    assert(Pan(head) == 58 && !head.GetStatus().y.has_commanded);
+    assert(Pan(head) == 30 && !head.GetStatus().y.has_commanded);
     assert(writes[0] > 0 && duty[0] < kCenterDuty && writes[1] == 0);
     auto& stop = voice.at("self.head.stop");
     assert(stop.call(stop.properties) && duty[0] == 0 && duty[1] == 0);
@@ -588,7 +618,7 @@ void HeadProfile() {
     }
     assert(play.call(properties));
     Finish(head);
-    assert(Tilt(head) == 83 && writes[0] == x_writes && writes[1] > 0 && duty[1] > kCenterDuty);
+    assert(Tilt(head) == 78 && writes[0] == x_writes && writes[1] > 0 && duty[1] > kCenterDuty);
     const auto y_writes = writes[1];
     head.InhibitPwmForThermal();
     assert(!play.call(properties) && duty[0] == 0 && duty[1] == 0);

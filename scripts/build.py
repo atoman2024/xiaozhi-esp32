@@ -328,9 +328,12 @@ def _board_supports_wake_word(
 def _wake_word_sdkconfig_options(
     wake_word: str,
     target: str,
+    display_name: Optional[str] = None,
+    language: str = "zh-CN",
 ) -> tuple[str, list[str], list[str]]:
     """Map a wake-word model to implementation and model Kconfig options."""
-    normalized = wake_word.strip().casefold().replace("-", "_")
+    raw = wake_word.strip()
+    normalized = raw.casefold().replace("-", "_")
     if normalized == "nihaoxiaozhi":
         normalized = (
             "wn9s_nihaoxiaozhi"
@@ -352,6 +355,52 @@ def _wake_word_sdkconfig_options(
     if normalized == "disabled":
         options.append("CONFIG_WAKE_WORD_DISABLED=y")
         return normalized, options, ["CONFIG_WAKE_WORD_DISABLED"]
+
+    if raw.casefold().startswith("custom:"):
+        if target not in _AFE_WAKE_WORD_TARGETS:
+            raise ValueError(
+                f"Custom MultiNet wake word is not supported for target {target}"
+            )
+        payload = raw[len("custom:"):].strip()
+        threshold = 20
+        duration_ms = 3000
+        if ":" in payload:
+            parts = [p.strip() for p in payload.split(":")]
+            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                payload, threshold, duration_ms = parts[0], int(parts[1]), int(parts[2])
+            elif len(parts) == 2 and parts[1].isdigit():
+                payload, threshold = parts[0], int(parts[1])
+        if not payload:
+            raise ValueError(
+                "Custom wake word requires a phrase after 'custom:', "
+                "for example 'custom:xiao bei xiao bei'"
+            )
+        if not 1 <= threshold <= 99:
+            raise ValueError(
+                f"Custom wake word threshold must be between 1 and 99, got {threshold}"
+            )
+        if not 1000 <= duration_ms <= 10000:
+            raise ValueError(
+                f"Custom wake word duration must be between 1000 and 10000 ms, got {duration_ms}"
+            )
+        is_cn = language in {"zh-CN", "zh-TW"}
+        model_id = "mn7_cn" if is_cn else "mn7_en"
+        mn_none = "CONFIG_SR_MN_CN_NONE=n" if is_cn else "CONFIG_SR_MN_EN_NONE=n"
+        mn_symbol = (
+            "CONFIG_SR_MN_CN_MULTINET7_QUANT"
+            if is_cn
+            else "CONFIG_SR_MN_EN_MULTINET7_QUANT"
+        )
+        options.extend((
+            "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+            mn_none,
+            f"{mn_symbol}=y",
+            _kconfig_string_option("CONFIG_CUSTOM_WAKE_WORD", payload),
+            _kconfig_string_option("CONFIG_CUSTOM_WAKE_WORD_DISPLAY", display_name or payload),
+            f"CONFIG_CUSTOM_WAKE_WORD_THRESHOLD={threshold}",
+            f"CONFIG_CUSTOM_WAKE_WORD_DURATION={duration_ms}",
+        ))
+        return model_id, options, ["CONFIG_USE_CUSTOM_WAKE_WORD", mn_symbol]
 
     if target not in _ESP_WAKE_WORD_TARGETS | _AFE_WAKE_WORD_TARGETS:
         raise ValueError(f"Wake-word selection is not supported for target {target}")
@@ -1726,7 +1775,12 @@ def build_board(
             selected_wake_word,
             wake_word_options,
             wake_word_symbols,
-        ) = _wake_word_sdkconfig_options(requested_wake_word, target)
+        ) = _wake_word_sdkconfig_options(
+            requested_wake_word,
+            target,
+            display_name=wake_word_display_name,
+            language=selected_language,
+        )
         if selected_wake_word != "disabled" and not wake_word_supported:
             raise ValueError(
                 f"Wake-word detection is disabled or unsupported for {final_name!r}; "
@@ -1908,8 +1962,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         metavar="MODEL",
         help=(
             "Wake-word model (for example wn9_jarvis_tts), "
-            "'nihaoxiaozhi', 'hiesp', or 'disabled'. Defaults to nihaoxiaozhi "
-            "for zh-CN/zh-TW and hiesp otherwise; disabled on unsupported boards"
+            "'custom:<phrase>[:threshold[:duration_ms]]', 'nihaoxiaozhi', 'hiesp', "
+            "or 'disabled'. Defaults to nihaoxiaozhi for zh-CN/zh-TW and hiesp "
+            "otherwise; disabled on unsupported boards"
         ),
     )
     parser.add_argument(

@@ -14,6 +14,7 @@
 #include <time.h>
 
 // ESP-IDF headers
+#include <esp_heap_caps.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -167,15 +168,29 @@ static emote_handle_t InitializeEmote(const esp_lcd_panel_handle_t panel, const 
 EmoteDisplay::EmoteDisplay(const esp_lcd_panel_handle_t panel,
                            const esp_lcd_panel_io_handle_t panel_io, const int width,
                            const int height) {
+    width_ = width;
+    height_ = height;
     emote_handle_ = InitializeEmote(panel, width, height);
 
     const esp_lcd_panel_io_callbacks_t cbs = {
         .on_color_trans_done = OnFlushIoReady,
     };
     esp_lcd_panel_io_register_event_callbacks(panel_io, &cbs, emote_handle_);
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+    agent_hud_ = std::make_unique<EmoteAgentHud>(this);
+#endif
 }
 
 EmoteDisplay::~EmoteDisplay() {
+    if (preview_timer_) {
+        esp_timer_stop(preview_timer_);
+        esp_timer_delete(preview_timer_);
+        preview_timer_ = nullptr;
+    }
+    ClearPreviewImage();
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+    agent_hud_.reset();
+#endif
     if (emote_handle_) {
         emote_deinit(emote_handle_);
         emote_handle_ = nullptr;
@@ -261,6 +276,150 @@ void EmoteDisplay::SetPreviewImage(const void* image) {
         ESP_LOGI(TAG, "SetPreviewImage: Preview image not supported, using default icon");
     }
 }
+
+void EmoteDisplay::ClearPreviewImage() {
+    uint8_t* old_buf = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(preview_mutex_);
+        preview_active_ = false;
+        if (emote_handle_ && preview_img_obj_) {
+            emote_lock(emote_handle_);
+            gfx_obj_set_visible(preview_img_obj_, false);
+            preview_img_dsc_.data = nullptr;
+            preview_img_dsc_.data_size = 0;
+            old_buf = preview_img_buf_;
+            preview_img_buf_ = nullptr;
+            emote_unlock(emote_handle_);
+            emote_notify_all_refresh(emote_handle_);
+        } else {
+            old_buf = preview_img_buf_;
+            preview_img_buf_ = nullptr;
+        }
+    }
+    if (old_buf) {
+        heap_caps_free(old_buf);
+    }
+}
+
+bool EmoteDisplay::SetPreviewRgb565(uint8_t* data, size_t size, int width, int height, int stride,
+                                    int duration_ms) {
+    if (data == nullptr) {
+        if (preview_timer_) {
+            esp_timer_stop(preview_timer_);
+        }
+        ClearPreviewImage();
+        return true;
+    }
+    if (emote_handle_ == nullptr || width <= 0 || height <= 0 || stride < width * 2 ||
+        size < static_cast<size_t>(stride) * static_cast<size_t>(height)) {
+        return false;
+    }
+
+    // Pack rows tightly and swap RGB565_LE to match EmoteDisplay's native swapped framebuffer.
+    uint16_t* dst = reinterpret_cast<uint16_t*>(data);
+    for (int y = 0; y < height; ++y) {
+        const uint16_t* src_row =
+            reinterpret_cast<const uint16_t*>(data + static_cast<size_t>(y) * stride);
+        uint16_t* dst_row = dst + static_cast<size_t>(y) * width;
+        for (int x = 0; x < width; ++x) {
+            dst_row[x] = __builtin_bswap16(src_row[x]);
+        }
+    }
+
+    uint8_t* old_buf = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(preview_mutex_);
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+        if (agent_hud_) {
+            agent_hud_->SetVisible(false);
+        }
+#endif
+        preview_active_ = true;
+        if (preview_timer_) {
+            esp_timer_stop(preview_timer_);
+        }
+        if (preview_img_obj_ == nullptr) {
+            preview_img_obj_ =
+                emote_create_obj_by_type(emote_handle_, EMOTE_OBJ_TYPE_IMAGE, "preview_img");
+            if (preview_img_obj_ == nullptr) {
+                ESP_LOGE(TAG, "Failed to create preview_img object");
+                return false;
+            }
+        }
+        emote_lock(emote_handle_);
+        preview_img_dsc_ = {};
+        preview_img_dsc_.header.magic = C_ARRAY_HEADER_MAGIC;
+        preview_img_dsc_.header.cf = GFX_COLOR_FORMAT_RGB565;
+        preview_img_dsc_.header.w = static_cast<uint32_t>(width);
+        preview_img_dsc_.header.h = static_cast<uint32_t>(height);
+        preview_img_dsc_.header.stride = static_cast<uint32_t>(width * 2);
+        preview_img_dsc_.data_size = static_cast<uint32_t>(width * height * 2);
+        preview_img_dsc_.data = data;
+        const gfx_img_src_t src = {
+            .type = GFX_IMG_SRC_TYPE_IMAGE_DSC,
+            .data = &preview_img_dsc_,
+        };
+        gfx_img_set_src_desc(preview_img_obj_, &src);
+        gfx_obj_set_size(preview_img_obj_, static_cast<uint16_t>(width),
+                         static_cast<uint16_t>(height));
+        gfx_obj_align(preview_img_obj_, GFX_ALIGN_CENTER, 0, 0);
+        gfx_obj_set_visible(preview_img_obj_, true);
+        old_buf = preview_img_buf_;
+        preview_img_buf_ = data;
+        emote_unlock(emote_handle_);
+        emote_notify_all_refresh(emote_handle_);
+
+        if (duration_ms > 0) {
+            if (preview_timer_ == nullptr) {
+                esp_timer_create_args_t timer_args = {
+                    .callback =
+                        [](void* arg) { static_cast<EmoteDisplay*>(arg)->ClearPreviewImage(); },
+                    .arg = this,
+                    .dispatch_method = ESP_TIMER_TASK,
+                    .name = "emote_preview",
+                    .skip_unhandled_events = true,
+                };
+                ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_create(&timer_args, &preview_timer_));
+            }
+            if (preview_timer_) {
+                esp_timer_start_once(preview_timer_, static_cast<uint64_t>(duration_ms) * 1000ULL);
+            }
+        }
+    }
+    if (old_buf) {
+        heap_caps_free(old_buf);
+    }
+    ESP_LOGI(TAG, "Showing preview image %dx%d for %d ms", width, height, duration_ms);
+    return true;
+}
+
+#if CONFIG_USB_HOST_BRIDGE_AGENT_HUD
+bool EmoteDisplay::SetAgentStatus(const AgentStatus& status) {
+    if (!agent_hud_) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    return agent_hud_->Update(status, !preview_active_);
+}
+
+void EmoteDisplay::ClearAgentStatus() {
+    if (agent_hud_) {
+        agent_hud_->Clear();
+    }
+}
+
+void EmoteDisplay::SetAgentHudVisible(bool visible) {
+    if (!agent_hud_) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    agent_hud_->SetVisible(visible && !preview_active_);
+}
+
+bool EmoteDisplay::IsAgentHudVisible() const {
+    return agent_hud_ != nullptr && agent_hud_->IsVisible();
+}
+#endif
 
 bool EmoteDisplay::MountAssets(const char* partition_label) {
     if (emote_handle_ == nullptr || partition_label == nullptr) {

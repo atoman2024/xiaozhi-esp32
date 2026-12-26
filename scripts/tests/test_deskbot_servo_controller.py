@@ -184,6 +184,7 @@ class DeskbotServoTests(unittest.TestCase):
             ("deskbot-v2-emote", False, "EMOTE"),
             ("deskbot-v2-official-v09", True, "DEFAULT"),
             ("deskbot-v2-emote-official-v09", True, "EMOTE"),
+            ("deskbot-xiaobei-studio", True, "EMOTE"),
         ):
             with self.subTest(name=name):
                 settings = builds[name]

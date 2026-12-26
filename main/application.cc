@@ -344,7 +344,8 @@ void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     auto state = GetDeviceState();
 
-    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring ||
+        (state == kDeviceStateIdle && protocol_ == nullptr)) {
         // Network is ready, start activation
         SetDeviceState(kDeviceStateActivating);
         if (activation_task_handle_ != nullptr) {
@@ -596,7 +597,6 @@ void Application::CheckNewVersion() {
 void Application::InitializeProtocol() {
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
-    auto codec = board.GetAudioCodec();
 
     display->SetStatus(Lang::Strings::LOADING_PROTOCOL);
 
@@ -608,6 +608,48 @@ void Application::InitializeProtocol() {
         ESP_LOGW(TAG, "No protocol specified in the OTA config, using MQTT");
         protocol_ = std::make_unique<MqttProtocol>();
     }
+
+    AttachProtocolCallbacks();
+}
+
+void Application::ActivateCustomProtocol(std::unique_ptr<Protocol> protocol) {
+    if (!protocol) {
+        return;
+    }
+    if (protocol_) {
+        // Tear down the previous protocol without publishing a goodbye over a
+        // transport that is about to be powered down.
+        protocol_->CloseAudioChannel(false);
+        protocol_.reset();
+    }
+    CancelTts();
+    pending_listening_start_ = false;
+    DismissAlert();
+    protocol_ = std::move(protocol);
+    AttachProtocolCallbacks();
+    const auto state = GetDeviceState();
+    if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+        SetDeviceState(kDeviceStateActivating);
+        SetDeviceState(kDeviceStateIdle);
+    } else if (state == kDeviceStateActivating || state == kDeviceStateConnecting ||
+               state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+        SetDeviceState(kDeviceStateIdle);
+    }
+}
+
+void Application::OnTimeSynced() {
+    Schedule([this]() {
+        has_server_time_ = true;
+        if (auto* display = Board::GetInstance().GetDisplay()) {
+            display->UpdateStatusBar(true);
+        }
+    });
+}
+
+void Application::AttachProtocolCallbacks() {
+    auto& board = Board::GetInstance();
+    auto display = board.GetDisplay();
+    auto codec = board.GetAudioCodec();
 
     protocol_->OnConnected([this]() { DismissAlert(); });
     protocol_->OnMcpRouteClosed([&board]() { board.OnRemoteControlClosed(); });

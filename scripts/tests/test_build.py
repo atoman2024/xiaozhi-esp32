@@ -1194,6 +1194,31 @@ class BuildOptionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid wake word"):
             build._wake_word_sdkconfig_options("jarvis", "esp32s3")
 
+    def test_custom_multinet_wake_word_options_and_validation(self):
+        model, options, symbols = build._wake_word_sdkconfig_options(
+            "custom:xiao bei xiao bei:8:6000",
+            "esp32s3",
+            display_name="小贝小贝",
+            language="zh-CN",
+        )
+        self.assertEqual(model, "mn7_cn")
+        self.assertIn("CONFIG_USE_CUSTOM_WAKE_WORD=y", options)
+        self.assertIn("CONFIG_SR_MN_CN_MULTINET7_QUANT=y", options)
+        self.assertIn('CONFIG_CUSTOM_WAKE_WORD="xiao bei xiao bei"', options)
+        self.assertIn('CONFIG_CUSTOM_WAKE_WORD_DISPLAY="小贝小贝"', options)
+        self.assertIn("CONFIG_CUSTOM_WAKE_WORD_THRESHOLD=8", options)
+        self.assertIn("CONFIG_CUSTOM_WAKE_WORD_DURATION=6000", options)
+        self.assertEqual(
+            symbols,
+            ["CONFIG_USE_CUSTOM_WAKE_WORD", "CONFIG_SR_MN_CN_MULTINET7_QUANT"],
+        )
+        with self.assertRaisesRegex(ValueError, "not supported for target"):
+            build._wake_word_sdkconfig_options("custom:xiao bei", "esp32c3")
+        with self.assertRaisesRegex(ValueError, "threshold"):
+            build._wake_word_sdkconfig_options("custom:xiao bei:0", "esp32s3")
+        with self.assertRaisesRegex(ValueError, "duration"):
+            build._wake_word_sdkconfig_options("custom:xiao bei:10:500", "esp32s3")
+
     def test_board_wake_word_support_obeys_psram_dependency(self):
         self.assertTrue(build._board_supports_wake_word("esp32c3", []))
         self.assertFalse(build._board_supports_wake_word("esp32", []))

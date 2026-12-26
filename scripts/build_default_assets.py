@@ -749,6 +749,12 @@ def read_custom_wake_word_from_sdkconfig(sdkconfig_path):
                     except ValueError:
                         print(f"Warning: Invalid threshold value: {value}")
                         config_values['threshold'] = 20  # default (will be converted to 0.2)
+            elif 'CONFIG_CUSTOM_WAKE_WORD_DURATION=' in line and not line.startswith('#'):
+                value = line.split('=', 1)[1]
+                try:
+                    config_values['duration'] = max(1000, min(10000, int(value)))
+                except ValueError:
+                    print(f"Warning: Invalid duration value: {value}")
     
     # Return config only if custom wake word is enabled and required fields are present
     if (config_values.get('use_custom_wake_word', False) and 
@@ -758,7 +764,8 @@ def read_custom_wake_word_from_sdkconfig(sdkconfig_path):
         return {
             'wake_word': config_values['wake_word'],
             'display': config_values['display'],
-            'threshold': config_values['threshold'] / 100.0  # Convert to decimal (20 -> 0.2)
+            'threshold': config_values['threshold'] / 100.0,  # Convert to decimal (20 -> 0.2)
+            'duration': config_values.get('duration', 3000),
         }
     
     return None
@@ -1066,18 +1073,26 @@ def main():
     if custom_wake_word_config and multinet_model_paths:
         # Determine language from multinet models
         language = get_language_from_multinet_models(multinet_model_names)
+        raw_commands = [
+            part.strip()
+            for part in custom_wake_word_config['wake_word'].split(';')
+            if part.strip()
+        ]
+        if not raw_commands:
+            raw_commands = [custom_wake_word_config['wake_word']]
         
         # Build multinet_model info structure
         multinet_model_info = {
             "language": language,
-            "duration": 3000,  # Default duration in ms
+            "duration": custom_wake_word_config.get('duration', 3000),
             "threshold": custom_wake_word_config['threshold'],
             "commands": [
                 {
-                    "command": custom_wake_word_config['wake_word'],
+                    "command": cmd,
                     "text": custom_wake_word_config['display'],
                     "action": "wake"
                 }
+                for cmd in raw_commands
             ]
         }
         print(f"  custom wake word: {custom_wake_word_config['wake_word']} ({custom_wake_word_config['display']})")
