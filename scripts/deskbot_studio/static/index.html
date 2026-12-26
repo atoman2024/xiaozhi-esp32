@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DESKBOT · Studio Console</title>
+<script>
+(function(){
+  try {
+    var mode = localStorage.getItem('deskbot_theme') || 'dark';
+    var valid = {system:1,dark:1,light:1,paper:1,nord:1,emerald:1};
+    if (!valid[mode]) mode = 'dark';
+    var resolved = mode === 'system'
+      ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+      : mode;
+    document.documentElement.dataset.themeMode = mode;
+    document.documentElement.dataset.theme = resolved;
+  } catch (_) {}
+})();
+</script>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+        <rect x="3" y="4" width="18" height="13" rx="4" stroke="var(--brand-stroke)" stroke-width="1.8"/>
+        <circle cx="9.2" cy="10.5" r="1.6" fill="var(--accent)"/>
+        <circle cx="14.8" cy="10.5" r="1.6" fill="var(--accent)"/>
+        <path d="M9 20h6" stroke="var(--brand-stand)" stroke-width="1.8" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="brand-meta">
+      <div class="brand-title">DESKBOT <span style="font-weight:500;color:var(--text-3);font-size:11px;letter-spacing:.04em">STUDIO</span></div>
+      <div class="conn-pill"><span id="connLed" class="led"></span><span id="connText">正在连接 USB 设备…</span></div>
+    </div>
+  </div>
+
+  <nav class="nav-seg" role="tablist">
+    <button class="nav-btn active" data-view="studio" onclick="switchView('studio')"><span class="nav-dot"></span>操控台</button>
+    <button class="nav-btn" data-view="agent" onclick="switchView('agent')"><span class="nav-dot"></span>Agent 对话<span id="navAgentLive" class="led" style="width:6px;height:6px;display:none"></span></button>
+    <button class="nav-btn" data-view="display" onclick="switchView('display')"><span class="nav-dot"></span>副屏画布</button>
+    <button class="nav-btn" data-view="focus" onclick="switchView('focus')"><span class="nav-dot"></span>专注陪伴</button>
+    <button class="nav-btn" data-view="system" onclick="switchView('system')"><span class="nav-dot"></span>联动与电源</button>
+    <button class="nav-btn" data-view="serial" onclick="switchView('serial')"><span class="nav-dot"></span>串口终端<span id="navSerialErr" class="nav-badge" style="display:none">0</span></button>
+  </nav>
+
+  <div class="quick-strip">
+    <button id="topWifiChip" class="wifi-chip off" onclick="toggleWifiPower()" title="一键切换 Wi-Fi 射频（插电脑时关闭可省电防重启）">
+      <span id="topWifiDot" class="led"></span><span id="topWifiTxt">Wi-Fi 检测中</span>
+    </button>
+    <div class="vol-capsule" title="扬声器音量">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 010 7"/></svg>
+      <input id="volRange" type="range" min="0" max="100" value="70" style="width:76px" oninput="vVol.textContent=this.value+'%'" onchange="setVol(this.value)">
+      <span id="vVol">70%</span>
+    </div>
+    <button id="btnReboot" class="icon-btn" onclick="armReboot()" title="双击重启设备">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 11-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+    </button>
+    <div class="theme-wrap" id="themeWrap">
+      <button id="btnTheme" class="icon-btn" onclick="toggleThemeMenu(event)" title="切换控制台主题" aria-haspopup="true" aria-expanded="false">
+        <svg id="themeBtnIcon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+      </button>
+      <div id="themeMenu" class="theme-menu" role="menu">
+        <div class="theme-menu-hd">控制台外观主题</div>
+        <button class="theme-opt" data-tm="system" onclick="setTheme('system')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#0f172a"></span><span class="theme-dot" style="background:#f8fafc"></span></span>
+            <span><div class="theme-opt-name">跟随系统</div><div class="theme-opt-sub">自动适配系统深浅色</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+        <button class="theme-opt" data-tm="dark" onclick="setTheme('dark')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#090a0d"></span><span class="theme-dot" style="background:#ff6b2b"></span></span>
+            <span><div class="theme-opt-name">暗夜曜石</div><div class="theme-opt-sub">深色精密仪器 · 活力橙</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+        <button class="theme-opt" data-tm="light" onclick="setTheme('light')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#ffffff"></span><span class="theme-dot" style="background:#ea580c"></span></span>
+            <span><div class="theme-opt-name">极简浅白</div><div class="theme-opt-sub">日间高对比 · 暖橘</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+        <button class="theme-opt" data-tm="paper" onclick="setTheme('paper')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#f4efe6"></span><span class="theme-dot" style="background:#c2410c"></span></span>
+            <span><div class="theme-opt-name">暖沙纸墨</div><div class="theme-opt-sub">低眩光暖米 · 赭红</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+        <button class="theme-opt" data-tm="nord" onclick="setTheme('nord')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#0d131c"></span><span class="theme-dot" style="background:#38bdf8"></span></span>
+            <span><div class="theme-opt-name">青蓝极光</div><div class="theme-opt-sub">护眼深蓝灰 · 冰青</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+        <button class="theme-opt" data-tm="emerald" onclick="setTheme('emerald')" role="menuitem">
+          <span class="theme-opt-left">
+            <span class="theme-dots"><span class="theme-dot" style="background:#070e0c"></span><span class="theme-dot" style="background:#10b981"></span></span>
+            <span><div class="theme-opt-name">赛博翡翠</div><div class="theme-opt-sub">暗墨绿终端 · 翡翠</div></span>
+          </span>
+          <span class="theme-check">✓</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+
+  <!-- VIEW 1: LIVE STUDIO -->
+  <section id="view-studio" class="view active">
+    <div class="studio-grid">
+      <!-- Left Hero: Hardware Twin / Camera + Gimbal Pad -->
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">云台姿态与视觉取景</h2>
+            <p class="panel-sub">拖拽下方二维云台触控板或按键盘方向键实时遥控，Space 一键回正</p>
+          </div>
+          <div class="nav-seg" style="padding:3px">
+            <button id="tabTwin" class="nav-btn active" style="padding:5px 12px;font-size:11.5px" onclick="setStageMode('twin')">2.5D 姿态</button>
+            <button id="tabCam" class="nav-btn" style="padding:5px 12px;font-size:11.5px" onclick="setStageMode('cam')">镜头取景</button>
+          </div>
+        </div>
+
+        <div class="stage-frame">
+          <div class="stage-overlay-tl">
+            <span class="hud-tag">PAN <b id="hudX">90°</b></span>
+            <span class="hud-tag">TILT <b id="hudY">94°</b></span>
+            <span id="hudPowerMode" class="hud-tag">USB 模式</span>
+            <span id="hudBridge" class="hud-tag">云端代理: 就绪</span>
+          </div>
+          <div class="stage-overlay-tr">
+            <button id="btnYLock" class="btn sm active-chip" onclick="toggleYLock()" title="电脑 USB 供电时锁定 Y 俯仰舵机防止欠压重启">Y 俯仰锁: 开</button>
+            <button id="btnAutoHead" class="btn sm" onclick="toggleAutoHead()">自主张望: 开</button>
+          </div>
+
+          <!-- 2.5D Visualizer -->
+          <div id="twinLayer" class="bot-scene">
+            <div class="bot-rig">
+              <div id="botHead" class="bot-head">
+                <div class="bot-cam-dot"></div>
+                <div id="botScreen" class="bot-screen" data-emo="happy">
+                  <div class="bot-eye"></div>
+                  <div class="bot-eye"></div>
+                </div>
+              </div>
+              <div class="bot-neck"></div>
+              <div class="bot-base"></div>
+            </div>
+          </div>
+
+          <!-- Camera Viewfinder -->
+          <div id="camLayer" class="cam-layer" onclick="clickCameraLook(event)">
+            <div id="camEmpty" class="cam-empty">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M23 19a2 2 0 01-2 2H3a2 2 0 01-2-2V8a2 2 0 012-2h4l2-3h6l2 3h4a2 2 0 012 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>点击下方「拍一帧」获取实时画面 · 点击画面指哪看哪</span>
+            </div>
+            <img id="camImg" alt="Camera Viewfinder" style="display:none">
+            <div class="reticle-corner rc-tl"></div><div class="reticle-corner rc-tr"></div>
+            <div class="reticle-corner rc-bl"></div><div class="reticle-corner rc-br"></div>
+          </div>
+
+          <div class="stage-overlay-bl">
+            <div class="row" id="camControls" style="display:none">
+              <button class="btn primary sm" onclick="event.stopPropagation();snapCamera()">拍一帧</button>
+              <button id="btnLiveCam" class="btn sm" onclick="event.stopPropagation();toggleLiveCam()">实时取景: 关</button>
+              <button id="btnFollow" class="btn sm" onclick="event.stopPropagation();toggleFollow()">运动跟随: 关</button>
+            </div>
+            <span id="twinHint" class="hud-tag">范围 X 15°~165° · Y 78°~110°</span>
+            <button class="btn sm" onclick="centerHead()">回正 (Space)</button>
+          </div>
+        </div>
+        <canvas id="motionCanvas" width="64" height="48" style="display:none"></canvas>
+
+        <!-- Tactile XY Gimbal Trackpad + Precision Controls -->
+        <div class="gimbal-deck">
+          <div id="xyPad" class="xy-pad" title="按住拖拽控制云台左右与俯仰">
+            <div class="xy-axis-h"></div><div class="xy-axis-v"></div>
+            <div id="xyCrossH" class="xy-cross-h" style="top:50%"></div>
+            <div id="xyCrossV" class="xy-cross-v" style="left:50%"></div>
+            <span class="xy-lbl t">UP 78°</span>
+            <span class="xy-lbl b">DOWN 110°</span>
+            <span class="xy-lbl l">L 15°</span>
+            <span class="xy-lbl r">R 165°</span>
+            <div id="xyKnob" class="xy-knob" style="left:50%;top:50%"></div>
+          </div>
+
+          <div class="gimbal-side">
+            <div class="slider-row">
+              <div class="slider-meta"><span>水平转向 Pan (X)</span><b id="lblX">90°</b></div>
+              <input id="rngX" type="range" min="15" max="165" value="90" oninput="onSliderInput()" onchange="sendHeadAngle()">
+            </div>
+            <div class="slider-row">
+              <div class="slider-meta"><span>俯仰抬头 Tilt (Y)</span><b id="lblY">94°</b></div>
+              <input id="rngY" type="range" min="78" max="110" value="94" oninput="onSliderInput()" onchange="sendHeadAngle()">
+            </div>
+            <div class="row-between">
+              <div class="row">
+                <button class="btn sm" onclick="nudge(-24,0)">← 左</button>
+                <button class="btn sm" onclick="nudge(0,-6)">↑ 抬</button>
+                <button class="btn sm" onclick="nudge(0,6)">↓ 低</button>
+                <button class="btn sm" onclick="nudge(24,0)">右 →</button>
+                <button class="btn sm danger" onclick="api('/api/head',{cmd:'stop',recenter:false});toast('已急停舵机')">急停</button>
+              </div>
+            </div>
+            <div class="chip-grid" id="presetChips"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Deck: Emotion + Theater + Voice -->
+      <div class="stack">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">表情矩阵</h2>
+              <p class="panel-sub">即时切换屏幕动画并联动自然头部神态</p>
+            </div>
+            <span id="curEmoTag" class="kicker">HAPPY</span>
+          </div>
+          <div id="emoGrid" class="emo-grid"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">同步小剧场</h2>
+              <p class="panel-sub">表情 + 舵机 + 语音三通道编排一键触发</p>
+            </div>
+          </div>
+          <div id="playbookGrid" class="pad-grid"></div>
+          <details class="adv">
+            <summary>自定义 JSON 编排器</summary>
+            <div class="stack" style="gap:8px;margin-top:10px">
+              <textarea id="customTheater" class="field mono" rows="4">[{"emotion":"excited","head_action":"nod_head","speak":"出发啦，今天也要顺顺利利！"},{"delay_ms":400,"head_action":"center"}]</textarea>
+              <div class="row"><button class="btn primary sm" onclick="runCustomTheater()">运行自定义编排</button></div>
+            </div>
+          </details>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">本地语音对讲</h2>
+              <p class="panel-sub">经 USB 直接驱动小歪扬声器播报，无需联网</p>
+            </div>
+          </div>
+          <div class="row">
+            <input id="sayInput" class="field" style="flex:1" placeholder="输入想让小歪说的话，按 Enter 立即播报…" onkeydown="if(event.key==='Enter')speakText()">
+            <button class="btn primary" onclick="speakText()">播报</button>
+          </div>
+          <div class="chip-grid">
+            <button class="btn sm subtle" onclick="quickSpeak('主人，任务已经全部完成啦')">任务完成</button>
+            <button class="btn sm subtle" onclick="quickSpeak('工作辛苦了，起来喝口水活动一下吧')">提醒喝水</button>
+            <button class="btn sm subtle" onclick="quickSpeak('早安，准备好开启高效的一天了吗')">早安问候</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 1.5: AGENT CHAT & PROTOCOL INSPECTOR -->
+  <section id="view-agent" class="view">
+    <div class="stack" style="gap:14px">
+      <div class="panel" style="padding:13px 18px">
+        <div class="row-between">
+          <div class="row" style="gap:10px">
+            <span id="agStatusBadge" class="wifi-chip off" style="cursor:default"><span id="agStatusLed" class="led"></span><span id="agStatusTxt">待机 · 等待唤醒</span></span>
+            <span class="hud-tag">CLOUD <b id="agWsUrl">wss://api.tenclass.net/xiaozhi/v1/</b></span>
+            <span class="hud-tag">SID <b id="agSid">--</b></span>
+            <span class="hud-tag">↑ OPUS <b id="agTxOpus">0 帧 · 0 KB</b></span>
+            <span class="hud-tag">↓ OPUS <b id="agRxOpus">0 帧 · 0 KB</b></span>
+          </div>
+          <div class="row">
+            <button class="btn sm danger" onclick="closeCloudBridge()">断开当前会话</button>
+            <button class="btn sm subtle" onclick="clearAgentStream()">清空记录</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="agent-split">
+        <!-- Left Pane: User & Model Conversation -->
+        <div class="panel agent-pane">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">对话实录 · Agent Conversation</h2>
+              <p class="panel-sub">实时呈现用户语音识别、小歪模型回复、联动表情与 MCP 工具调用</p>
+            </div>
+            <span id="agMsgCount" class="kicker">0 条</span>
+          </div>
+
+          <div id="chatFeed" class="chat-feed">
+            <div class="chat-empty">
+              对着小歪喊一声 <b style="color:var(--text)">「小贝小贝」</b>，或在下方点击快捷唤醒触发云端对话。<br>
+              对话内容、情绪标签与工具调用都会在这里实时呈现。
+            </div>
+          </div>
+
+          <div class="stack" style="gap:8px;padding-top:8px;border-top:1px solid var(--hairline)">
+            <div class="chip-grid">
+              <button class="btn sm subtle" onclick="sendCloudChat('小贝小贝')">唤醒 小贝小贝</button>
+              <button class="btn sm subtle" onclick="sendCloudChat('今天有什么建议让我高效工作')">工作建议</button>
+              <button class="btn sm subtle" onclick="sendCloudChat('帮我查一下当前 Codex 的任务进度')">查 Codex 进度</button>
+            </div>
+            <div class="row">
+              <input id="cloudChatInput" class="field" style="flex:1" placeholder="输入内容直接经 USB 代理发给小智云端对话，按 Enter 发送…" onkeydown="if(event.key==='Enter')sendCloudChat()">
+              <button class="btn primary" onclick="sendCloudChat()">发送给小智</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Pane: Real-Time Protocol Wire Stream -->
+        <div class="panel agent-pane">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">协议实时流 · XiaoZhi Wire Inspector</h2>
+              <p class="panel-sub">设备 ↔ Mac USB 代理 ↔ 小智服务器实时报文（点击任意帧查看完整 JSON）</p>
+            </div>
+            <label class="row" style="font-size:11.5px;color:var(--text-2);cursor:pointer">
+              <input id="chkWireAuto" type="checkbox" checked> 自动滚屏
+            </label>
+          </div>
+
+          <div class="row-between">
+            <div class="row" id="wireFilterBar">
+              <button class="btn sm active-chip" data-wf="all" onclick="setWireFilter('all')">全部</button>
+              <button class="btn sm subtle" data-wf="json" onclick="setWireFilter('json')">信令 JSON</button>
+              <button class="btn sm subtle" data-wf="mcp" onclick="setWireFilter('mcp')">MCP 工具</button>
+              <button class="btn sm subtle" data-wf="opus" onclick="setWireFilter('opus')">Opus 音频</button>
+            </div>
+            <span id="wireCount" class="kicker">0 帧</span>
+          </div>
+
+          <div id="wireList" class="wire-list">
+            <div class="chat-empty" style="padding:48px 16px">等待设备发起 USB 语音代理握手…</div>
+          </div>
+
+          <div class="stack" style="gap:6px">
+            <div class="row-between">
+              <span id="inspectorTitle" class="kicker">报文详情 · 点击上方任意协议帧查看</span>
+              <button class="btn sm subtle" onclick="copyInspectorJson()">复制 JSON</button>
+            </div>
+            <pre id="inspectorBox" class="inspector-box">// 选择上方任意一帧（HELLO / LISTEN / STT / LLM / TTS / MCP / OPUS）查看原始报文</pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 2: DISPLAY & CANVAS STUDIO -->
+  <section id="view-display" class="view">
+    <div class="two-col">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">284 × 240 实时屏幕模拟器</h2>
+            <p class="panel-sub">支持直接手绘、贴字或拖入图片，一键推送到小歪 LCD 屏幕</p>
+          </div>
+          <span id="subModeTag" class="hud-tag">FACE</span>
+        </div>
+
+        <div class="bezel-wrap">
+          <div class="lcd-bezel">
+            <canvas id="drawCanvas" width="284" height="240"></canvas>
+          </div>
+          <div class="chip-grid" id="subModeBar">
+            <button class="btn sm" data-mode="face" onclick="setMode('face')">默认表情</button>
+            <button class="btn sm" data-mode="agent" onclick="setMode('agent')">Agent 仪表</button>
+            <button class="btn sm" data-mode="clock" onclick="setMode('clock')">极简时钟</button>
+            <button class="btn sm" data-mode="pomodoro" onclick="setMode('pomodoro')">番茄钟</button>
+            <button class="btn sm" data-mode="focus_sign" onclick="setMode('focus_sign')">工位勿扰牌</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <input id="signText" class="field" style="flex:1" value="专注写码中 · 勿扰" placeholder="工位勿扰牌文案">
+          <input id="signAngle" class="field mono" style="width:96px" placeholder="转向X°">
+          <button class="btn" onclick="applySign()">亮出勿扰牌</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">自定义画布工坊</h2>
+            <p class="panel-sub">手绘涂鸦、快捷贴字与本地图片推屏</p>
+          </div>
+        </div>
+
+        <div class="row-between">
+          <div class="row" id="swatchRow"></div>
+          <input id="brushColor" type="color" value="#ff6b2b" style="width:30px;height:30px;border:none;background:none;cursor:pointer" onchange="selectColor(this.value)">
+        </div>
+
+        <div class="row-between">
+          <div class="row">
+            <span class="panel-sub">画笔粗细</span>
+            <button class="btn sm" onclick="setBrush(3)">细</button>
+            <button class="btn sm active-chip" id="bMed" onclick="setBrush(6)">中</button>
+            <button class="btn sm" onclick="setBrush(12)">粗</button>
+          </div>
+          <button class="btn sm subtle" onclick="clearDrawCanvas()">清空画布</button>
+        </div>
+
+        <div class="row">
+          <input id="canvasText" class="field" style="flex:1" placeholder="输入大字贴纸，例如：正在开会 / 勿扰">
+          <button class="btn" onclick="stampText()">贴字居中</button>
+        </div>
+
+        <label class="dropzone" id="imgDrop">
+          <input id="imgUpload" type="file" accept="image/*" style="display:none" onchange="loadUploadImage(this.files[0])">
+          拖拽图片到这里，或点击选择本地照片（自动裁剪铺满 284×240）
+        </label>
+
+        <div class="row-between" style="margin-top:auto">
+          <div class="row">
+            <span class="panel-sub">停留时长</span>
+            <select id="imgDur" class="field sm" style="padding:7px 10px">
+              <option value="0">常驻显示</option>
+              <option value="10000">10 秒</option>
+              <option value="30000">30 秒</option>
+            </select>
+          </div>
+          <div class="row">
+            <button class="btn subtle" onclick="api('/api/image/clear',{});toast('已恢复默认表情')">恢复表情</button>
+            <button class="btn primary" onclick="pushCanvasToDevice()">推送到小歪屏幕</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: FOCUS & COMPANION -->
+  <section id="view-focus" class="view">
+    <div class="two-col">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">硬件联动番茄钟</h2>
+            <p class="panel-sub">倒计时同步上屏，结束时小歪自动抬头播报提醒休息</p>
+          </div>
+        </div>
+
+        <div class="pomo-stage">
+          <div class="ring-wrap">
+            <svg width="210" height="210" viewBox="0 0 210 210">
+              <circle class="ring-bg" cx="105" cy="105" r="94"/>
+              <circle id="pomoRing" class="ring-fg" cx="105" cy="105" r="94" stroke-dasharray="590.6" stroke-dashoffset="0"/>
+            </svg>
+            <div class="ring-center">
+              <div id="pomoTime" class="ring-time">25:00</div>
+              <div id="pomoPhase" class="ring-phase">待机准备</div>
+            </div>
+          </div>
+
+          <div class="row">
+            <label class="row"><span class="panel-sub">专注</span><input id="pomoWork" type="number" class="field mono" value="25" min="1" max="120" style="width:72px"><span class="panel-sub">分</span></label>
+            <label class="row"><span class="panel-sub">休息</span><input id="pomoBreak" type="number" class="field mono" value="5" min="1" max="60" style="width:72px"><span class="panel-sub">分</span></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" onclick="startPomo()">开始专注</button>
+            <button class="btn subtle" onclick="stopPomo()">停止计时</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">主动陪伴与 Codex 联动</h2>
+            <p class="panel-sub">实时同步本机 AI 任务状态、定时关怀与日历会议提醒</p>
+          </div>
+        </div>
+
+        <div class="stack" style="gap:10px">
+          <div class="switch-row">
+            <div>
+              <div class="sw-label">Codex 会话实时同步到副屏</div>
+              <div class="sw-desc">自动读取本机 ~/.codex 会话进度与 Token 用量上屏展示</div>
+            </div>
+            <label class="switch"><input id="chkCodex" type="checkbox" checked onchange="savePrefs()"><span class="slider-sw"></span></label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-label">Codex 任务完成语音提醒</div>
+              <div class="sw-desc">任务结束时通过小歪扬声器播报并配合开心表情</div>
+            </div>
+            <label class="switch"><input id="chkCodexSpeak" type="checkbox" checked onchange="savePrefs()"><span class="slider-sw"></span></label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-label">定时主动关怀提醒</div>
+              <div class="sw-desc">定时抬头播报提醒喝水、远眺和活动肩颈</div>
+            </div>
+            <div class="row">
+              <input id="careInt" type="number" class="field mono" value="45" min="5" max="240" style="width:68px;padding:6px 8px" onchange="savePrefs()">
+              <span class="panel-sub">分</span>
+              <label class="switch"><input id="chkCare" type="checkbox" onchange="savePrefs()"><span class="slider-sw"></span></label>
+            </div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-label">macOS 日历会议提前提醒</div>
+              <div class="sw-desc">会议开始前 5 分钟主动抬头语音提示</div>
+            </div>
+            <label class="switch"><input id="chkCal" type="checkbox" onchange="savePrefs()"><span class="slider-sw"></span></label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 4: MAC MCP & POWER / WIFI -->
+  <section id="view-system" class="view">
+    <div class="stack">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title">供电策略与 Wi-Fi 射频管理</h2>
+            <p class="panel-sub">硬件自动识别电脑 USB 口与普通电源：接电脑默认关闭 Wi-Fi 省电防重启，插充电头自动恢复连网</p>
+          </div>
+          <div class="row">
+            <button class="btn subtle" onclick="syncDeviceTime()">同步电脑时间</button>
+            <button id="sysWifiBtn" class="btn" onclick="toggleWifiPower()">切换 Wi-Fi</button>
+          </div>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat-card"><span class="s-k">供电来源</span><span class="s-v" id="vPower">--</span></div>
+          <div class="stat-card"><span class="s-k">Wi-Fi 射频 / SSID</span><span class="s-v" id="vSsid">--</span></div>
+          <div class="stat-card"><span class="s-k">IP / 信号强度</span><span class="s-v" id="vIp">--</span></div>
+          <div class="stat-card"><span class="s-k">运行时长 / 复位原因</span><span class="s-v" id="vUptime">--</span></div>
+          <div class="stat-card"><span class="s-k">剩余 SRAM</span><span class="s-v" id="vSram">--</span></div>
+          <div class="stat-card"><span class="s-k">剩余 PSRAM</span><span class="s-v" id="vPsram">--</span></div>
+          <div class="stat-card"><span class="s-k">设备本地时间 / 温度</span><span class="s-v" id="vTemp">--</span></div>
+          <div class="stat-card"><span class="s-k">舵机限位包络</span><span class="s-v" id="vBounds">X 15~165 · Y 78~110</span></div>
+        </div>
+
+        <div class="row" style="padding-top:4px;border-top:1px solid var(--hairline)">
+          <input id="wifiSsid" class="field" placeholder="免热点 USB 配网 · Wi-Fi SSID" style="flex:1;min-width:180px">
+          <input id="wifiPass" type="password" class="field" placeholder="Wi-Fi 密码" style="flex:1;min-width:160px">
+          <label class="row" style="font-size:12px;color:var(--text-2)"><input id="wifiAutoConn" type="checkbox"> 写入后立即开启 Wi-Fi 连接</label>
+          <button class="btn primary" onclick="saveWifi()">通过 USB 写入 Wi-Fi</button>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">语音反控电脑 · USB 反向 MCP</h2>
+              <p class="panel-sub">已内置 15 项白名单动作，点击任意卡片立即本机实测</p>
+            </div>
+          </div>
+          <div class="row">
+            <input id="mcpArg" class="field" style="flex:1" placeholder="可选参数（例如音量 40、应用名 Safari、网址、番茄钟 25）">
+          </div>
+          <div id="mcpGrid" class="mcp-grid"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">实时遥测与调用日志</h2>
+              <p class="panel-sub">反控审计记录与 USB 链路运行事件</p>
+            </div>
+            <div class="row">
+              <button class="btn sm" onclick="switchView('serial')">打开串口终端 →</button>
+              <button class="btn sm subtle" onclick="refreshAll()">立即刷新</button>
+            </div>
+          </div>
+          <div class="kicker">反控历史</div>
+          <div id="mcpHist" class="log-box" style="max-height:110px">暂无反控调用记录</div>
+          <div class="kicker">USB 链路事件</div>
+          <div id="sysLog" class="log-box">等待设备连接…</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- VIEW 5: SERIAL TERMINAL & FIRMWARE LOG VIEWER -->
+  <section id="view-serial" class="view">
+    <div class="stack" style="gap:14px">
+      <div class="panel" style="padding:13px 18px">
+        <div class="row-between">
+          <div class="row" style="gap:8px">
+            <span id="serConnBadge" class="wifi-chip off" style="cursor:default">
+              <span id="serConnLed" class="led"></span>
+              <span id="serConnTxt">等待串口连接…</span>
+            </span>
+            <span class="hud-tag">RX <b id="serRxStat">0 行 · 0 KB</b></span>
+            <span class="hud-tag">TX <b id="serTxStat">0 行 · 0 KB</b></span>
+            <span class="hud-tag">LOG <b id="serErrWarn">0 E / 0 W</b></span>
+            <span id="serMediaTag" class="hud-tag" style="display:none">已折叠媒体帧 <b id="serMediaCnt">0</b></span>
+          </div>
+          <div class="row">
+            <button class="btn sm" onclick="reconnectSerial()">重连串口</button>
+            <button class="btn sm subtle" onclick="exportSerialLogs()">导出 .log</button>
+            <button class="btn sm danger" onclick="clearSerialLogs()">清空</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel serial-pane">
+        <div class="serial-toolbar">
+          <div class="row" style="gap:6px">
+            <div class="row" id="serModeBar" style="gap:4px">
+              <button class="btn sm active-chip" data-sm="default" onclick="setSerialMode('default')">默认调试</button>
+              <button class="btn sm subtle" data-sm="logs" onclick="setSerialMode('logs')">仅固件日志</button>
+              <button class="btn sm subtle" data-sm="all" onclick="setSerialMode('all')">含全部协议</button>
+              <button class="btn sm subtle" data-sm="proto" onclick="setSerialMode('proto')">仅协议 JSON</button>
+            </div>
+            <div class="row" id="serLvlBar" style="gap:4px;padding-left:6px;border-left:1px solid var(--hairline)">
+              <button class="btn sm active-chip" data-sl="all" onclick="setSerialLevel('all')">全级别</button>
+              <button class="btn sm subtle" data-sl="E" onclick="setSerialLevel('E')">E</button>
+              <button class="btn sm subtle" data-sl="W" onclick="setSerialLevel('W')">W+</button>
+              <button class="btn sm subtle" data-sl="I" onclick="setSerialLevel('I')">I+</button>
+            </div>
+          </div>
+
+          <div class="row" style="gap:8px;flex:1;justify-content:flex-end">
+            <div class="serial-search-wrap">
+              <input id="serSearch" class="field mono" placeholder="过滤关键字 / Tag（如 Application、Wifi…）" oninput="onSerialSearchInput()">
+              <button id="serSearchClear" class="serial-search-clear" onclick="clearSerialSearch()" title="清除过滤">×</button>
+            </div>
+            <label class="row" style="font-size:11.5px;color:var(--text-2);cursor:pointer;gap:4px">
+              <input id="chkSerTs" type="checkbox" checked onchange="toggleSerialTs()"> 时间
+            </label>
+            <label class="row" style="font-size:11.5px;color:var(--text-2);cursor:pointer;gap:4px">
+              <input id="chkSerAuto" type="checkbox" checked onchange="onSerialAutoChange()"> 滚屏
+            </label>
+            <button id="btnSerPause" class="btn sm subtle" onclick="toggleSerialPause()">暂停</button>
+            <span id="serVisibleCnt" class="kicker">0 行</span>
+          </div>
+        </div>
+
+        <div class="serial-term-wrap">
+          <div id="serialTerm" class="serial-term">
+            <div class="chat-empty" style="padding:56px 16px">
+              正在监听 ESP32-S3 USB Serial/JTAG 日志输出…<br>
+              在下方输入原始串口文本 / JSON，或输入 <b style="color:var(--text)">/help</b> 查看快捷交互指令。
+            </div>
+          </div>
+          <button id="btnSerBottom" class="btn primary sm ser-scroll-btn" onclick="scrollSerialToBottom()">↓ 回到底部</button>
+        </div>
+
+        <div class="serial-input-deck">
+          <div class="chip-grid" title="点击立即发送；按住 Shift 点击仅填入输入框">
+            <button class="btn sm subtle" onclick="runSerialPreset('/ping', event)">/ping</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/info', event)">/info</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/head status', event)">/head status</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/head center', event)">/head center</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/head nod_head', event)">/head nod_head</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/emo happy', event)">/emo happy</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/sound success', event)">/sound success</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/say Jarvis', event)">/say Jarvis</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/wifi off', event)">/wifi off</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/wifi on', event)">/wifi on</button>
+            <button class="btn sm subtle" onclick="runSerialPreset('/help', event)">/help</button>
+          </div>
+          <div class="serial-cmd-row">
+            <span class="serial-prompt">&gt;</span>
+            <input id="serialInput" class="field mono" style="flex:1;min-width:240px"
+              placeholder='输入串口原始命令或 JSON（如 {"type":"dev_info"}），或 /help 查看快捷指令 · ↑↓ 历史'
+              onkeydown="onSerialInputKey(event)">
+            <select id="serialEol" class="field mono" style="padding:8px 8px;font-size:12px" title="原始串口发送的行尾换行符">
+              <option value="lf" selected>LF (\n)</option>
+              <option value="crlf">CRLF (\r\n)</option>
+              <option value="cr">CR (\r)</option>
+              <option value="none">无换行</option>
+            </select>
+            <label class="row" style="font-size:11.5px;color:var(--text-2);cursor:pointer;gap:4px" title="关闭后以 / 开头的输入也会原样发往串口">
+              <input id="chkSerShortcut" type="checkbox" checked> 快捷 /
+            </label>
+            <button class="btn primary" onclick="sendSerialInput()">发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<div id="toastStack" class="toast-stack"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
